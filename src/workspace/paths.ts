@@ -63,7 +63,9 @@ export function resolveInsideWorkspace(root: string, userPath: string): Resolved
       `Path "${userPath}" resolves outside the workspace and was rejected.`,
     );
   }
-  const rel = relative(root, candidate);
+  // Normalise to forward slashes so tool results and audit records are
+  // identical on Windows and POSIX (Windows `relative()` yields backslashes).
+  const rel = relative(root, candidate).split(sep).join("/");
 
   let realTarget: string;
   try {
