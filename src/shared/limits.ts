@@ -22,6 +22,16 @@ export const LIMITS = {
   maxEditContentChars: 512 * 1024,
   /** Timeout for git subprocesses. */
   gitTimeoutMs: 10_000,
+  /** Default timeout for one run_command execution. */
+  commandTimeoutMs: 120_000,
+  /** Max bytes captured from each of a command's stdout and stderr. */
+  maxCommandOutputBytes: 64 * 1024,
+  /** Max consecutive failed check runs before the repair loop stops. */
+  maxRepairAttempts: 3,
+  /** Max files included in one create_checkpoint snapshot. */
+  maxCheckpointFiles: 2_000,
+  /** Max total bytes copied by a backup (non-git) checkpoint. */
+  maxCheckpointBytes: 64 * 1024 * 1024,
   /** Timeout for one provider HTTP request. */
   providerTimeoutMs: 60_000,
   /** Default cap on agent loop iterations. */

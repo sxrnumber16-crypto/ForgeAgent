@@ -1,7 +1,7 @@
 # ForgeAgent — Security
 
-Threat model, permission rules, and honest limitations for the Milestone 1–2
-build. Product-level requirements: PRD §11. Implementation plan:
+Threat model, permission rules, and honest limitations for the Milestone
+1–3 build. Product-level requirements: PRD §11. Implementation plan:
 `IMPLEMENTATION_PLAN.md` §5.
 
 ## Threat model
@@ -13,7 +13,7 @@ manipulated (prompt injection in a README, a source comment, an issue text) or
 simply wrong — so safety is enforced in code, never by asking the model to
 behave.
 
-## Enforced controls (implemented and tested in M1–M2)
+## Enforced controls (implemented and tested in M1–M3)
 
 - **Workspace sandbox (logical, code-enforced).** Workspace root is
   canonicalised with `realpath` at open. Every tool path is resolved and its
@@ -50,14 +50,50 @@ behave.
 - **Auditability.** Every tool call, approval, and denial writes an
   `audit_events` row (tool, ok/failed, bounded secret-free summary).
 
-## Not yet implemented (explicitly, not silently)
+## Command execution (implemented in Milestone 3, PRD FR-06)
 
-- `run_command` — Milestone 3. When it lands: approval for every command,
-  timeout, output caps, cancellation, risk classification for destructive
-  commands (PRD FR-06).
-- `create_checkpoint` / git commit helpers — Milestone 3, approval-gated.
-  ForgeAgent **never** auto-commits, auto-pushes, resets, or discards user
-  work (Master Prompt §7).
+- **Approval for every command.** `run_command` never executes without an
+  explicit approval decision. The approval request shows the exact command
+  and arguments, the resolved working directory, and the risk
+  classification. Denial is a typed `APPROVAL_DENIED` and spawns nothing
+  (tested: a denied command's side-effect file never appears).
+- **No shell.** Commands spawn with `shell: false`; the command is an
+  executable plus an argument array. Shell metacharacters, pipes, and
+  redirection in arguments are inert data, never interpreted.
+- **Risk classification.** `classifyCommand` flags as **elevated**:
+  recursive/forced deletion (`rm -rf/-r/-f`, `del /s /q`, `rmdir /s`,
+  `Remove-Item -Recurse/-Force`), disk/format tools (`format`, `mkfs*`,
+  `dd`, `diskpart`, `fdisk`, `parted`), privilege escalation (`sudo`,
+  `runas`, `su`, `doas`, `pkexec`), shutdown/reboot, credential access
+  (naming `.env`, `id_rsa*`, credential stores, or bare `env`/`printenv`/
+  `set` environment dumps), destructive git operations (`push`,
+  `reset --hard`, `clean -f`, `checkout -- .`, `branch -D`), and network
+  uploads (`curl`/`wget` with `-d`/`--data*`/`-T`/`--upload-file`/`-F`/
+  `--form`). Elevated is **surfaced, not blocked and never auto-approved**:
+  the human sees it in the prompt and in the audit record and decides.
+  Plain downloads and package installs (`npm install`) are standard.
+- **Sandboxed cwd.** The working directory is resolved through the same
+  canonical-path sandbox as file tools; an outside path is `PATH_ESCAPE`
+  and nothing runs. (Commands themselves, once approved, run with the
+  user's own OS privileges — the sandbox constrains ForgeAgent's file
+  tools and the command's starting directory, not what an approved
+  command's code chooses to do. Review approvals accordingly.)
+- **Environment stripping.** Children receive `process.env` minus every
+  variable matching `/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i`, so
+  `FORGEAGENT_API_KEY` and similar values never reach a command or its
+  output (tested).
+- **Bounds and kill.** Per-stream output caps (64 KB), a default 120 s
+  timeout, and cancellation all terminate the **whole process tree**
+  (`taskkill /T /F` on Windows, process-group `SIGKILL` on POSIX).
+- **Checkpoints exclude secrets.** `create_checkpoint` snapshots only the
+  files the workspace lister can see, so secret files and excluded
+  directories are never copied into a git checkpoint tree or a backup
+  (tested via `git ls-tree`). Git checkpoints use a temporary index file:
+  the user's index, HEAD, branch, and working tree are untouched, and
+  ForgeAgent **never** auto-commits to a branch, auto-pushes, resets, or
+  discards user work (Master Prompt §7).
+
+## Not yet implemented (explicitly, not silently)
 - OS credential-store storage for API keys — deferred (plan §10); keys are
   environment-only in M1–M2.
 - Approving a *specific external path* (PRD escape hatch) — not implemented;
@@ -69,7 +105,8 @@ behave.
 - The sandbox is **logical, not an OS sandbox**: a bug in path validation
   would matter, which is why traversal/symlink cases are regression-tested.
   ForgeAgent should not be run with OS privileges beyond the user's own.
-- A user can approve a bad edit. The diff-before-apply flow and stale checks
+- A user can approve a bad edit or a bad command. The diff-before-apply
+  flow, stale checks, exact-command approval prompts, and risk flags
   reduce, but do not eliminate, that risk. Git remains the recovery path.
 - Secret exclusion is pattern-based. A secret stored in an unusually named
   file (e.g. `notes.txt` containing a pasted key) is **not** detected —

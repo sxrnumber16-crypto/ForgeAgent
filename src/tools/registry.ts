@@ -13,7 +13,7 @@ import { searchFilesTool } from "./search-files.js";
 import { showDiffTool } from "./show-diff.js";
 import type { Tool } from "./types.js";
 
-/** All 12 PRD tools. run_command and create_checkpoint are Milestone 3. */
+/** All 12 PRD tools, all implemented as of Milestone 3. */
 export const ALL_TOOLS: Array<Tool<never, unknown>> = [
   listFilesTool as Tool<never, unknown>,
   readFileTool as Tool<never, unknown>,

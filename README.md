@@ -6,11 +6,12 @@ after your explicit approval. Local AI models (OpenAI-compatible endpoints
 such as LM Studio or Ollama) are the default — your code is never silently
 sent to a cloud provider.
 
-**Status:** Milestones 1 (Foundation) + 2 (CLI vertical slice) implemented
-and tested. The command runner and desktop app are **not** built yet — see
-"What's not here yet" below. Product requirements: `PRD.md`. Design:
-`IMPLEMENTATION_PLAN.md`, `ARCHITECTURE.md`. Security: `SECURITY.md`.
-Verification status: `TESTING.md`.
+**Status:** Milestones 1 (Foundation), 2 (CLI vertical slice), and 3
+(command runner, checkpoints, repair loop) implemented and tested. The
+desktop app is **not** built yet — see "What's not here yet" below.
+Product requirements: `PRD.md`. Design: `IMPLEMENTATION_PLAN.md`,
+`ARCHITECTURE.md`. Security: `SECURITY.md`. Verification status:
+`TESTING.md`.
 
 ## Requirements
 
@@ -75,6 +76,19 @@ node dist/cli/main.js edit ./my-project notes.md --content-file ./draft.md
 # the edit is denied by default.
 node dist/cli/main.js edit ./my-project src/config.ts --replace "a" --with "b" --yes
 
+# Run the project's checks (detects package.json test/build/typecheck
+# scripts, pytest, or cargo test). Each command asks for approval first
+# (or pass --yes); prints every exit code and a final PASS/FAIL, and the
+# CLI itself exits 0 only when everything passed.
+node dist/cli/main.js check ./my-project
+node dist/cli/main.js check ./my-project --yes
+
+# Create a recovery checkpoint (asks for approval, or pass --yes).
+# Git workspace → a commit on refs/forgeagent/checkpoints/<id> that does
+# not touch your branch, index, or working tree.
+# Non-git workspace → a copy under .forgeagent/checkpoints/<id>/.
+node dist/cli/main.js checkpoint ./my-project --yes
+
 # Check a model endpoint (reports honestly if nothing is listening)
 node dist/cli/main.js test-connection
 
@@ -118,14 +132,52 @@ Notes:
   **remote** in its output, and it is only ever used if *you* configured it.
   There is no automatic fallback from local to remote.
 
+## Commands, approval, and checkpoints
+
+Approval rules (PRD FR-06/FR-07):
+
+- **Every terminal command requires explicit approval** — there is no
+  allowlist or auto-approve in the MVP. The prompt shows the exact command
+  and arguments, the working directory, and a risk flag: destructive
+  commands (recursive deletion, disk/format tools, privilege escalation,
+  shutdown, credential access, destructive git operations, network
+  uploads) are labelled **elevated**. Elevated commands are not blocked —
+  you decide — but they are never approved silently either.
+- Commands run **without a shell**: the executable and its arguments are
+  passed separately, so shell syntax (`|`, `>`, `;`, `$(…)`) in an
+  argument does nothing. Commands that need a shell must name it
+  explicitly (e.g. `cmd` / `powershell` as the command), which the
+  approval prompt will show.
+- Commands run inside the workspace with secret-named environment
+  variables (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`)
+  stripped, a 120 s default timeout, and capped output.
+
+Restoring a git checkpoint (checkpoints never move your branch or index;
+restoring is always a command *you* run explicitly):
+
+```bash
+# See your checkpoints
+git log --oneline refs/forgeagent/checkpoints/<id> -1
+git ls-tree -r --name-only refs/forgeagent/checkpoints/<id>
+
+# Restore the checkpointed files into your working tree
+git restore --source refs/forgeagent/checkpoints/<id> -- .
+
+# Or inspect one file without restoring
+git show refs/forgeagent/checkpoints/<id>:src/config.ts
+```
+
+Restoring a backup checkpoint: copy the files from
+`.forgeagent/checkpoints/<id>/files/` back over the workspace;
+`manifest.json` in that folder lists each file's SHA-256 so you can verify
+the copies.
+
 ## What's not here yet (honest list)
 
-- `run_command` (approval-gated terminal) and `create_checkpoint` —
-  Milestone 3. The tools exist in the registry and return a typed
-  `NOT_IMPLEMENTED` result; nothing is simulated.
-- The bounded build/test/fix repair loop — Milestone 3.
 - The Electron + React desktop app — Milestone 4.
 - Windows packaging and a full PRD acceptance run — Milestone 5.
+- The repair loop is verified with scripted (mock) providers only; an
+  end-to-end repair driven by a **real** model has **not** been run.
 - The real local-model connection test has **not** been run on the
   development machine (no endpoint exists there); see `TESTING.md`.
 

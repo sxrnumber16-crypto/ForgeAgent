@@ -98,7 +98,7 @@ interface ModelProvider {
 
 ## 5. Tool schemas and permission model
 
-### 5.1 Tools (PRD §10) — status after Milestone 2
+### 5.1 Tools (PRD §10) — status after Milestone 3
 
 | Tool | Risk | Approval | M2 status |
 |---|---|---|---|
@@ -112,8 +112,8 @@ interface ModelProvider {
 | `get_git_status` | read | no | **Implemented + tested** |
 | `get_git_diff` | read | no | **Implemented + tested** |
 | `request_user_approval` | meta | — | **Implemented + tested** |
-| `run_command` | execute | yes — every command (MVP) | **NOT IMPLEMENTED — Milestone 3.** Registered only as a typed `NOT_IMPLEMENTED` result; nothing is simulated. |
-| `create_checkpoint` | write (git) | yes | **NOT IMPLEMENTED — Milestone 3.** Same treatment as `run_command`. |
+| `run_command` | execute | yes — every command (MVP) | **Implemented + tested (Milestone 3).** No shell (`spawn`, `shell: false`), sandbox cwd, secret-stripped environment, per-stream output caps, timeout with process-tree kill, cancellation via the run's AbortSignal, risk classification surfaced in the approval request. |
+| `create_checkpoint` | write (git) | yes | **Implemented + tested (Milestone 3).** Git workspaces: commit on `refs/forgeagent/checkpoints/<id>` via a temporary index (HEAD/branch/index/working tree untouched). Non-git: bounded backup under `.forgeagent/checkpoints/<id>/` with a SHA-256 manifest. Secrets never included. |
 
 Every tool: zod-validated strict input schema, canonical-path checks, bounded
 input/output sizes, structured result (`{ ok: true, data }` /
@@ -128,8 +128,15 @@ input/output sizes, structured result (`{ ok: true, data }` /
   showing the exact diff; `--yes` on the command line is an explicit,
   user-typed approval for that single invocation (documented in README).
   There is no silent/auto approval path.
-- **execute** (run_command): Milestone 3; MVP rule will be approval for
-  *every* command, with timeout/output caps/cancellation.
+- **execute** (run_command): implemented in Milestone 3 — approval for
+  *every* command (no allowlist auto-approval in the MVP), with the exact
+  command, resolved cwd and risk classification shown in the approval
+  request; timeout, per-stream output caps, process-tree kill, and
+  cancellation are enforced. Elevated-risk commands (recursive/forced
+  deletion, disk/format tools, privilege escalation, shutdown, credential
+  access, destructive git operations, network uploads) are flagged in the
+  approval request and audit record; the human decides — elevated never
+  auto-blocks and never auto-approves.
 - **outside workspace**: always denied by the sandbox in M1–M2. The PRD's
   "explicitly approve a specific external path" escape hatch is deliberately
   **not** implemented yet — denial is the conservative default.
@@ -214,7 +221,7 @@ diffs), `typescript`, `vitest`, `prettier`, `@types/node`, `@types/diff`.
 |---|---|---|
 | Phase 0 — Foundation | Milestone 1 | This plan, TS setup, config/errors/logging, provider + tool interfaces, storage. |
 | Phase 1 — CLI agent MVP | Milestone 2 | Workspace sandbox, read/list/search tools, propose→diff→approve→apply, git status/diff, audit, CLI, mock-provider agent loop. |
-| Phase 2 — Build/test intelligence | Milestone 3 | `run_command` (approval-gated, caps, cancellation), `create_checkpoint`, bounded repair loop. **Not in this build.** |
+| Phase 2 — Build/test intelligence | Milestone 3 | `run_command` (approval-gated, caps, cancellation), `create_checkpoint`, project check-command detection, bounded repair loop. **Built 2026-12-01** — see TESTING.md for the verification status (mock-driven repair tests; a repair loop driven by a real model remains NOT RUN). |
 | Phase 3 — Desktop application | Milestone 4 | Electron + React UI. **Not in this build.** |
 | Phase 4 — Hardening | Milestone 5 | Adversarial test expansion, dependency review, Windows packaging, acceptance run. **Not in this build.** |
 | Phase 5 — Optional extensions | — | Out of scope until MVP acceptance. |
@@ -249,4 +256,7 @@ Milestone 3's command runner) and are reported as open — not as passed.
   integration is deferred to Milestone 4/5 and recorded here as an open item,
   not silently dropped.
 - **`.gitignore` respect**: M2 implements the fixed exclusion list; full
-  `.gitignore` parsing is a documented M3 refinement.
+  `.gitignore` parsing remains deferred beyond Milestone 3 (checkpoints
+  snapshot exactly the lister-visible files, using `git add -f` against a
+  temporary index, so gitignored-but-visible files are included while
+  secrets and excluded directories never are).

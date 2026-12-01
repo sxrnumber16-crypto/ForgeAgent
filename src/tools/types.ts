@@ -11,6 +11,12 @@ export interface ToolContext {
   sessionId: string;
   approvals: ApprovalHandler;
   proposals: ProposalStore;
+  /**
+   * Cancellation for the current run, when the caller supplies one (the
+   * agent loop wires its run signal through here). Long-running tools such
+   * as run_command honour it through the same kill path as their timeout.
+   */
+  signal?: AbortSignal;
 }
 
 /** Structured result returned by every tool call — tools never throw to callers. */

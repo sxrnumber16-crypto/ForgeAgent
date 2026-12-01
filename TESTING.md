@@ -26,6 +26,57 @@ npm run build          # tsc → dist/
 - Audit events are recorded for tool calls, approvals, and denials.
 - Agent loop with the mock provider: tool call → real tool result → final
   answer; malformed tool calls handled; iteration cap respected.
+- `run_command` (Milestone 3): approved command runs and captures stdout;
+  denied command provably does not run (marker-file test); timeout kills
+  the process and returns `timedOut`; output beyond the 64 KB cap is
+  truncated and flagged; cwd outside the workspace is rejected; secret-named
+  environment variables are stripped from the child. Risk classifier unit
+  tests cover deletion, destructive git, privilege/disk/shutdown,
+  credential access, network uploads (elevated) vs installs/downloads
+  (standard).
+- `create_checkpoint` (Milestone 3): git checkpoint creates the ref with
+  HEAD, branch, index, and working-tree status provably unchanged, and the
+  secret file is absent from the checkpoint tree; denied ⇒ no ref. Backup
+  checkpoint copies files, excludes `.env`, and its manifest SHA-256
+  values match the sources.
+- Check-command detection: package.json scripts (test/build/typecheck),
+  pytest (pyproject.toml/pytest.ini), cargo (Cargo.toml), none.
+- Bounded repair loop: scripted fail → propose/apply edit → re-run →
+  pass yields `checks.status: "passed"` with real attempt counts; endless
+  failure stops at the repair bound (`stopReason: "repair_limit"`);
+  no commands ⇒ `checks.status: "not_run"`.
+
+## Verification status — Milestone 3 (2026-12-01)
+
+All commands below were actually run on the development machine
+(Node v24.22.1, Linux) on 2026-12-01:
+
+- Formatting (`prettier --check`): **PASS** — all files clean.
+- Type check (`tsc --noEmit`, strict): **PASS** — no errors.
+- Unit/integration tests (`vitest run`): **PASS — 60/60 tests, 10/10
+  files** (paths 6, workspace 7, tools 11, provider 7, agent 4, cli 4,
+  run-command 10, checkpoint 3, project-commands 5, repair-loop 3).
+- Build (`tsc -p tsconfig.build.json` → `dist/`): **PASS**.
+- CLI smoke (built binary, real processes):
+  - `--help` lists the new `check` and `checkpoint` commands: **PASS**.
+  - `forgeagent check --yes` in a temp npm project whose test script
+    exits 0: printed `npm run test: exit 0` and `PASS`, CLI exit code 0:
+    **PASS**.
+  - `forgeagent check --yes` in a temp npm project whose test script
+    exits 1: printed `npm run test: exit 1` and `FAIL`, CLI exit code 1:
+    **PASS**.
+  - `forgeagent checkpoint --yes` in a temp non-git project created a
+    backup checkpoint with manifest: **PASS**.
+- GitHub Actions CI for the Milestone 3 commit: **NOT RUN** — the commit
+  is local; CI (ubuntu-latest + windows-latest) runs when the parent
+  pushes it. Windows process-tree kill (`taskkill`) is therefore
+  implemented but **not yet verified** on a Windows runner.
+- **End-to-end repair with a real model: NOT RUN** — the repair loop is
+  verified with scripted providers (mock + a test provider driving the
+  real tool pipeline). No local model endpoint exists on this machine.
+- **Real local-model connection test (LM Studio / Ollama): NOT RUN** —
+  unchanged from Milestones 1–2; no endpoint exists on the development
+  machine.
 
 ## Verification status — Milestones 1 + 2 (2026-12-01)
 

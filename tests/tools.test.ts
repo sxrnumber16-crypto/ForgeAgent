@@ -190,17 +190,28 @@ describe("audit trail", () => {
   });
 });
 
-describe("not-implemented tools are honest", () => {
-  it("run_command and create_checkpoint return NOT_IMPLEMENTED and do nothing", async () => {
+describe("milestone 3 tools are implemented (replaces the M2 NOT_IMPLEMENTED check)", () => {
+  it("run_command executes under approval and create_checkpoint creates a backup", async () => {
     const ws = await makeTempWorkspace({ "a.txt": "x" });
     const { ctx, store } = await makeContext(ws.root);
     try {
-      const rc = await runTool(mustTool("run_command"), ctx, { command: "echo hi" });
-      expect(rc.ok).toBe(false);
-      if (!rc.ok) expect(rc.error.code).toBe("NOT_IMPLEMENTED");
+      const rc = await runTool(mustTool("run_command"), ctx, {
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('real execution')"],
+      });
+      expect(rc.ok).toBe(true);
+      if (rc.ok) {
+        const data = rc.data as { exitCode: number | null; stdout: string };
+        expect(data.exitCode).toBe(0);
+        expect(data.stdout).toBe("real execution");
+      }
       const cp = await runTool(mustTool("create_checkpoint"), ctx, {});
-      expect(cp.ok).toBe(false);
-      if (!cp.ok) expect(cp.error.code).toBe("NOT_IMPLEMENTED");
+      expect(cp.ok).toBe(true);
+      if (cp.ok) {
+        const data = cp.data as { kind: string; fileCount: number };
+        expect(data.kind).toBe("backup"); // temp workspace is not a git repo
+        expect(data.fileCount).toBe(1);
+      }
     } finally {
       store.close();
       await ws.cleanup();

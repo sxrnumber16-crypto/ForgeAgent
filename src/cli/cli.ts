@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { Agent } from "../agent-core/agent.js";
+import { detectCheckCommands } from "../agent-core/project-commands.js";
 import { approveAllApprovals, denyAllApprovals, type ApprovalHandler } from "../policy/policy.js";
 import { MockProvider } from "../providers/mock.js";
 import { OpenAICompatibleProvider } from "../providers/openai-compatible.js";
@@ -20,7 +21,7 @@ export interface CliIo {
   promptApproval?: (summary: string, detail?: string) => Promise<boolean>;
 }
 
-const USAGE = `ForgeAgent CLI (Milestones 1–2)
+const USAGE = `ForgeAgent CLI (Milestones 1–3)
 
 Usage:
   forgeagent list <workspace> [subpath]
@@ -30,6 +31,8 @@ Usage:
   forgeagent git-status <workspace>
   forgeagent git-diff <workspace> [--staged] [path]
   forgeagent edit <workspace> <path> (--replace <old> --with <new> | --content-file <file>) [--yes|--no]
+  forgeagent check <workspace> [--yes|--no]
+  forgeagent checkpoint <workspace> [--yes|--no]
   forgeagent test-connection
   forgeagent ask <workspace> <task...> [--mock]
 
@@ -40,6 +43,14 @@ Notes:
   - edit prints the unified diff and writes only after explicit approval:
     an interactive y/N prompt, or --yes as a per-invocation approval typed
     by you. Without a terminal and without --yes/--no, edits are denied.
+  - check detects the project's check commands (package.json test/build/
+    typecheck scripts, pytest, cargo test) and runs each through the same
+    approval gate as run_command: one prompt per command, or --yes.
+    It prints each exit code and a final PASS/FAIL based on the real exit
+    codes, and itself exits 0 (all passed) or 1.
+  - checkpoint creates a recovery checkpoint after approval: a git ref
+    (refs/forgeagent/checkpoints/<id>) in git workspaces, otherwise a
+    backup copy under .forgeagent/checkpoints/.
   - ask --mock uses the scripted mock provider (labelled as such), not a
     real model. Without --mock it uses FORGEAGENT_PROVIDER_URL /
     FORGEAGENT_MODEL (default local endpoint http://127.0.0.1:1234/v1).
@@ -235,6 +246,47 @@ export async function runCli(argv: string[], ioOverride?: Partial<CliIo>): Promi
           store.close();
         }
       }
+      case "check": {
+        const { ctx, store } = await openContext(needWorkspace());
+        try {
+          const commands = await detectCheckCommands(ctx.workspace);
+          if (commands.length === 0) {
+            io.out("No check commands detected for this workspace.");
+            return 1;
+          }
+          const tool = getTool("run_command");
+          if (!tool) throw new ForgeError("INTERNAL", "run_command tool missing.");
+          let allPassed = true;
+          for (const cmd of commands) {
+            const result = await runTool(tool, ctx, {
+              command: cmd.command,
+              args: cmd.args,
+              reason: `forgeagent check (${cmd.kind})`,
+            });
+            if (!result.ok) {
+              io.out(`${cmd.label}: FAILED to run (${result.error.code}: ${result.error.message})`);
+              allPassed = false;
+              continue;
+            }
+            const data = result.data as {
+              exitCode: number | null;
+              timedOut: boolean;
+            };
+            io.out(
+              `${cmd.label}: exit ${data.exitCode ?? "none"}${data.timedOut ? " (timed out)" : ""}`,
+            );
+            if (data.timedOut || data.exitCode !== 0) allPassed = false;
+          }
+          io.out(allPassed ? "PASS" : "FAIL");
+          return allPassed ? 0 : 1;
+        } finally {
+          store.close();
+        }
+      }
+      case "checkpoint": {
+        const { result } = await runNamedTool("create_checkpoint", {});
+        return printResult(io, result);
+      }
       case "test-connection": {
         const provider = new OpenAICompatibleProvider({
           baseUrl: config.provider.baseUrl,
@@ -276,7 +328,7 @@ export async function runCli(argv: string[], ioOverride?: Partial<CliIo>): Promi
           });
           io.out(result.finalText);
           io.err(
-            `[done] stop=${result.stopReason} iterations=${result.iterations} tools=${result.toolCalls
+            `[done] stop=${result.stopReason} iterations=${result.iterations} checks=${result.checks.status}(attempts=${result.checks.attempts}) tools=${result.toolCalls
               .map((t) => `${t.name}:${t.ok ? "ok" : "fail"}`)
               .join(",")}`,
           );
