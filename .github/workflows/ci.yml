@@ -1,0 +1,31 @@
+name: CI
+
+# ForgeAgent follows the same GitHub route as MobileHost: push to GitHub,
+# GitHub Actions builds/tests. The windows-latest job is how Windows
+# verification happens while the development VM is Linux — Milestone 5
+# Electron packaging will also run on windows-latest and ship via
+# GitHub Releases.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: typecheck + tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Typecheck (tsc --noEmit)
+        run: npm run typecheck
+      - name: Tests (vitest)
+        run: npm test

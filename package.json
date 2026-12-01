@@ -1,0 +1,37 @@
+{
+  "bin": {
+    "forgeagent": "dist/cli/main.js"
+  },
+  "dependencies": {
+    "diff": "^7.0.0",
+    "zod": "^3.24.1"
+  },
+  "description": "Local-first AI coding agent — CLI first, workspace-sandboxed, approval-gated edits, local OpenAI-compatible models by default.",
+  "devDependencies": {
+    "@types/diff": "^7.0.1",
+    "@types/node": "^24.0.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "UNLICENSED",
+  "name": "forgeagent",
+  "prettier": {
+    "printWidth": 100,
+    "singleQuote": false,
+    "trailingComma": "all"
+  },
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"*.json\" \".github/**/*.yml\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"*.json\" \".github/**/*.yml\"",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}
