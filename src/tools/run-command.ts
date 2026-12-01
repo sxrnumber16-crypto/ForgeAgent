@@ -364,7 +364,11 @@ export const runCommandTool: Tool<Input, RunCommandData> = {
           command: input.command,
           args,
           cwd: cwdRel,
-          exitCode: code,
+          // When we terminated the process ourselves (timeout/abort) there is
+          // no genuine exit code: Windows reports 1 for a taskkill-ed process
+          // while POSIX reports null + signal. Normalise to null so results
+          // are identical across platforms.
+          exitCode: timedOut || aborted ? null : code,
           signal,
           timedOut,
           aborted,
