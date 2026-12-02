@@ -46,6 +46,23 @@ export class OpenAICompatibleProvider implements ModelProvider {
   private readonly fetchFn: typeof fetch;
 
   constructor(opts: OpenAICompatibleOptions) {
+    // Only http(s) endpoints are ever contacted (Milestone 5 adversarial
+    // finding: file://, ftp:// etc. were previously accepted and failed
+    // later with a misleading "unreachable" error). Reject anything else
+    // up front with a typed error. The message names the scheme only —
+    // a base URL can embed credentials in userinfo, so it is never echoed.
+    let parsed: URL;
+    try {
+      parsed = new URL(opts.baseUrl);
+    } catch {
+      throw new ForgeError("INVALID_INPUT", "Provider base URL is not a valid URL.");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new ForgeError(
+        "INVALID_INPUT",
+        `Provider base URL must use http:// or https:// (got ${parsed.protocol}//). Local model servers (LM Studio, Ollama) and remote APIs are all http(s).`,
+      );
+    }
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.model = opts.model;
     if (opts.apiKey) this.apiKey = opts.apiKey;

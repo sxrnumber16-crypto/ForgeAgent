@@ -1,0 +1,57 @@
+name: Release
+
+# Windows installer packaging (Milestone 5). The authoritative build runs
+# here, on a real Windows runner — the development VM is Linux and cannot
+# produce a verified NSIS installer (see TESTING.md).
+#
+# - Push a tag like "v1.0.0"  → builds the installer and publishes it to
+#   a GitHub Release for that tag.
+# - Run manually (workflow_dispatch) → builds the installer and uploads
+#   it as a workflow artifact; nothing is released.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    name: Windows installer (windows-latest)
+    runs-on: windows-latest
+    permissions:
+      contents: write # creating the GitHub Release on tag runs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # NOTE: unlike ci.yml, this job must NOT set
+      # ELECTRON_SKIP_BINARY_DOWNLOAD — electron-builder packages the
+      # real Electron binary into the installer.
+      - run: npm ci
+      - name: Typecheck (core)
+        run: npm run typecheck
+      - name: Typecheck (desktop)
+        run: npm run typecheck:desktop
+      - name: Tests (vitest)
+        run: npm test
+      - name: Build desktop bundle (electron-vite)
+        run: npm run build:desktop
+      - name: Build Windows installer (electron-builder, NSIS)
+        run: npx electron-builder --win
+      - name: Upload installer as workflow artifact (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: forgeagent-windows-installer
+          path: release/*.exe
+      - name: Publish installer to GitHub Release (tag runs)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.exe

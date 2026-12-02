@@ -22,6 +22,37 @@ export interface AuditEvent extends Required<Omit<AuditEventInput, "detail">> {
   detail: string | null;
 }
 
+export interface SessionInfo {
+  id: string;
+  createdAt: string;
+  workspaceRoot: string | null;
+  title: string | null;
+}
+
+function toAuditEvent(r: unknown): AuditEvent {
+  const row = r as Record<string, unknown>;
+  return {
+    id: Number(row["id"]),
+    sessionId: (row["session_id"] as string | null) ?? "",
+    ts: String(row["ts"]),
+    kind: row["kind"] as AuditKind,
+    tool: (row["tool"] as string | null) ?? "",
+    summary: String(row["summary"]),
+    ok: row["ok"] === null ? false : Number(row["ok"]) === 1,
+    detail: (row["detail"] as string | null) ?? null,
+  };
+}
+
+function toSessionInfo(r: unknown): SessionInfo {
+  const row = r as Record<string, unknown>;
+  return {
+    id: String(row["id"]),
+    createdAt: String(row["created_at"]),
+    workspaceRoot: (row["workspace_root"] as string | null) ?? null,
+    title: (row["title"] as string | null) ?? null,
+  };
+}
+
 const MIGRATIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS sessions (
      id TEXT PRIMARY KEY,
@@ -102,19 +133,37 @@ export class ForgeStore {
           .prepare("SELECT * FROM audit_events WHERE session_id = ? ORDER BY id ASC")
           .all(sessionId)
       : this.db.prepare("SELECT * FROM audit_events ORDER BY id ASC").all();
-    return rows.map((r) => {
-      const row = r as Record<string, unknown>;
-      return {
-        id: Number(row["id"]),
-        sessionId: (row["session_id"] as string | null) ?? "",
-        ts: String(row["ts"]),
-        kind: row["kind"] as AuditKind,
-        tool: (row["tool"] as string | null) ?? "",
-        summary: String(row["summary"]),
-        ok: row["ok"] === null ? false : Number(row["ok"]) === 1,
-        detail: (row["detail"] as string | null) ?? null,
-      };
-    });
+    return rows.map(toAuditEvent);
+  }
+
+  /** Most recent audit events first, bounded (for activity/history UIs). */
+  listAuditRecent(limit: number): AuditEvent[] {
+    const lim = Math.max(1, Math.min(Math.floor(limit) || 1, 1000));
+    const rows = this.db.prepare("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?").all(lim);
+    return rows.map(toAuditEvent);
+  }
+
+  /** All recorded sessions, newest first. */
+  listSessions(): SessionInfo[] {
+    const rows = this.db
+      .prepare("SELECT * FROM sessions ORDER BY created_at DESC, rowid DESC")
+      .all();
+    return rows.map(toSessionInfo);
+  }
+
+  getSession(id: string): SessionInfo | null {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id);
+    return row ? toSessionInfo(row) : null;
+  }
+
+  /**
+   * Deletes ALL stored history (sessions and audit events). Settings are
+   * kept — they are configuration, not history. Returns what was removed.
+   */
+  clearHistory(): { sessions: number; auditEvents: number } {
+    const audit = this.db.prepare("DELETE FROM audit_events").run();
+    const sessions = this.db.prepare("DELETE FROM sessions").run();
+    return { sessions: Number(sessions.changes), auditEvents: Number(audit.changes) };
   }
 
   setSetting(key: string, value: string): void {

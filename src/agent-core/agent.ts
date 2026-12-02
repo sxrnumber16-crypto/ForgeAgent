@@ -26,6 +26,23 @@ export interface AgentEvent {
   name?: string;
   ok?: boolean;
   message?: string;
+  /**
+   * Bounded JSON of the tool-call arguments (for "tool_call") or of the
+   * structured tool result (for "tool_result"), so UIs can render real
+   * activity — command output, diffs — without a second channel. Tool
+   * results never contain secrets (tools exclude them by construction),
+   * and the string is capped like the copy fed back to the model.
+   */
+  detail?: string;
+}
+
+function boundedJson(value: unknown, maxChars: number): string | undefined {
+  try {
+    const s = JSON.stringify(value);
+    return s === undefined ? undefined : s.slice(0, maxChars);
+  } catch {
+    return undefined;
+  }
 }
 
 export interface AgentResult {
@@ -127,7 +144,12 @@ export class Agent {
         content: response.text ?? "",
       });
       for (const call of response.toolCalls) {
-        opts.onEvent?.({ type: "tool_call", name: call.name });
+        const callDetail = boundedJson(call.arguments, 2000);
+        opts.onEvent?.({
+          type: "tool_call",
+          name: call.name,
+          ...(callDetail !== undefined ? { detail: callDetail } : {}),
+        });
         let result: ToolResult;
         const tool = getTool(call.name);
         if (!tool) {
@@ -141,7 +163,13 @@ export class Agent {
           result = await runTool(tool, ctx, call.arguments);
         }
         toolCalls.push({ name: call.name, ok: result.ok });
-        opts.onEvent?.({ type: "tool_result", name: call.name, ok: result.ok });
+        const resultDetail = boundedJson(result, 4000);
+        opts.onEvent?.({
+          type: "tool_result",
+          name: call.name,
+          ok: result.ok,
+          ...(resultDetail !== undefined ? { detail: resultDetail } : {}),
+        });
         messages.push({
           role: "tool",
           toolCallId: call.id,

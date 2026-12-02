@@ -1,0 +1,171 @@
+import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadConfig } from "../shared/config.js";
+import { toForgeError } from "../shared/errors.js";
+import { ForgeStore } from "../storage/db.js";
+import { DesktopCore } from "./handlers.js";
+import { IPC, type IpcResult } from "./shared/ipc-types.js";
+
+/**
+ * Electron main process (Milestone 4). Deliberately thin: it owns the app
+ * lifecycle, the BrowserWindow, the native folder dialog, and the IPC
+ * envelope wrapping. All behaviour lives in DesktopCore (handlers.ts),
+ * which is plain TypeScript over the same core the CLI uses.
+ *
+ * Window security: contextIsolation on, nodeIntegration off, sandbox on,
+ * navigation and new windows denied, and a strict CSP on the packaged
+ * renderer (skipped only for the electron-vite dev server, which needs
+ * HMR allowances).
+ *
+ * `--forge-smoke`: opens the window hidden, waits for the renderer to
+ * finish loading, prints FORGE_SMOKE_OK and exits 0 (20 s timeout exits
+ * 1). Used for headless verification; it exercises app start, IPC
+ * registration, and renderer load — not visual appearance.
+ */
+
+const here = dirname(fileURLToPath(import.meta.url));
+const SMOKE = process.argv.includes("--forge-smoke");
+
+let win: BrowserWindow | null = null;
+let store: ForgeStore | null = null;
+let core: DesktopCore | null = null;
+
+function envelope<T>(fn: () => Promise<T> | T): Promise<IpcResult<T>> {
+  return Promise.resolve()
+    .then(fn)
+    .then((data): IpcResult<T> => ({ ok: true, data }))
+    .catch((err: unknown): IpcResult<T> => {
+      const fe = toForgeError(err);
+      return { ok: false, error: { code: fe.code, message: fe.message } };
+    });
+}
+
+function registerIpc(c: DesktopCore): void {
+  const handle = (channel: string, fn: (payload: unknown) => Promise<unknown> | unknown): void => {
+    ipcMain.handle(channel, (_event, payload: unknown) => envelope(() => fn(payload)));
+  };
+
+  handle(IPC.workspacePick, async () => {
+    const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
+    const picked = result.filePaths[0];
+    if (result.canceled || picked === undefined) return null;
+    return c.openWorkspace({ path: picked });
+  });
+  handle(IPC.workspaceOpen, (p) => c.openWorkspace(p));
+  handle(IPC.workspaceInfo, () => c.workspaceInfo());
+  handle(IPC.filesList, (p) => c.listFiles(p));
+  handle(IPC.filesRead, (p) => c.readFile(p));
+  handle(IPC.gitStatus, () => c.gitStatus());
+  handle(IPC.gitDiff, () => c.gitDiff());
+  handle(IPC.agentRun, (p) => c.runAgent(p));
+  handle(IPC.agentCancel, (p) => c.cancelAgent(p));
+  handle(IPC.approvalRespond, (p) => c.respondApproval(p));
+  handle(IPC.providerTest, () => c.testProvider());
+  handle(IPC.settingsGet, () => c.getSettings());
+  handle(IPC.settingsSet, (p) => c.setSettings(p));
+  handle(IPC.providerSetSessionApiKey, (p) => c.setSessionApiKey(p));
+  handle(IPC.sessionsList, () => c.listSessions());
+  handle(IPC.sessionsGet, (p) => c.getSession(p));
+  handle(IPC.historyClear, () => c.clearHistory());
+  handle(IPC.auditList, (p) => c.listAudit(p));
+  handle(IPC.checkpointCreate, () => c.createCheckpoint());
+}
+
+function installCsp(): void {
+  // The dev server (electron-vite dev) serves the renderer over http with
+  // HMR; the strict policy below applies to the packaged file:// build.
+  if (process.env["ELECTRON_RENDERER_URL"]) return;
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        "Content-Security-Policy": [
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+            "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'",
+        ],
+      },
+    });
+  });
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    show: !SMOKE,
+    title: "ForgeAgent",
+    webPreferences: {
+      preload: join(here, "../preload/index.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // No navigation away from the app, no new windows, no external links.
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, url) => {
+    const devUrl = process.env["ELECTRON_RENDERER_URL"];
+    if (!devUrl || !url.startsWith(devUrl)) event.preventDefault();
+  });
+
+  core?.setEmitter((channel, payload) => {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  });
+  win.on("closed", () => {
+    win = null;
+    core?.onWindowClosed();
+  });
+
+  const devUrl = process.env["ELECTRON_RENDERER_URL"];
+  if (devUrl) {
+    void win.loadURL(devUrl);
+  } else {
+    void win.loadFile(join(here, "../renderer/index.html"));
+  }
+
+  if (SMOKE) {
+    win.webContents.once("did-finish-load", () => {
+      console.log("FORGE_SMOKE_OK");
+      app.exit(0);
+    });
+    setTimeout(() => {
+      console.error("FORGE_SMOKE_TIMEOUT: renderer did not finish loading within 20 s");
+      app.exit(1);
+    }, 20_000);
+  }
+}
+
+app
+  .whenReady()
+  .then(() => {
+    const config = loadConfig();
+    store = new ForgeStore(config.dbPath);
+    core = new DesktopCore({ store, baseConfig: config });
+    registerIpc(core);
+    installCsp();
+    createWindow();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  })
+  .catch((err: unknown) => {
+    console.error(`ForgeAgent failed to start: ${toForgeError(err).message}`);
+    app.exit(1);
+  });
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+app.on("before-quit", () => {
+  core?.shutdown();
+  core = null;
+  try {
+    store?.close();
+  } catch {
+    // Already closed — shutdown stays idempotent.
+  }
+  store = null;
+});

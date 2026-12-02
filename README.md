@@ -6,14 +6,29 @@ after your explicit approval. Local AI models (OpenAI-compatible endpoints
 such as LM Studio or Ollama) are the default — your code is never silently
 sent to a cloud provider.
 
-**Status:** Milestones 1 (Foundation), 2 (CLI vertical slice), and 3
-(command runner, checkpoints, repair loop) implemented and tested. The
-desktop app is **not** built yet — see "What's not here yet" below.
+**Status: v1.0.0.** All five milestones implemented and tested:
+Foundation, CLI vertical slice, command runner + checkpoints + repair
+loop, the Electron + React desktop app, and Milestone 5 (adversarial
+security hardening, dependency review, Windows packaging, PRD
+acceptance run). The PRD §13 acceptance matrix is in `ACCEPTANCE.md` —
+9 of 12 criteria PASS; the three criteria that need a real local model
+endpoint are honestly marked NOT RUN (none exists in the development
+environment). **New users: start with `SETUP.md`** (install from the
+GitHub Release, connect LM Studio/Ollama, first run, troubleshooting).
 Product requirements: `PRD.md`. Design: `IMPLEMENTATION_PLAN.md`,
 `ARCHITECTURE.md`. Security: `SECURITY.md`. Verification status:
 `TESTING.md`.
 
-## Requirements
+## Download (Windows)
+
+Download `ForgeAgent Setup 1.0.0.exe` from the project's **GitHub
+Releases** page and follow `SETUP.md`. The installer is **unsigned** —
+Windows SmartScreen will ask you to click **More info → Run anyway** on
+first launch. No Node.js or other tools are needed for the installed
+app; you will still need a local model server (LM Studio or Ollama) for
+agent tasks — `SETUP.md` walks through it.
+
+## Requirements (from source)
 
 - Node.js 22+ (developed and tested on Node 24; uses the built-in
   `node:sqlite`, so no native modules need compiling).
@@ -27,6 +42,7 @@ Product requirements: `PRD.md`. Design: `IMPLEMENTATION_PLAN.md`,
 npm install
 npm run build        # compiles TypeScript to dist/
 npm test             # runs the vitest suite
+npm run dist:win     # Windows NSIS installer → release/ (build on Windows; see TESTING.md)
 ```
 
 ## Development and CI — the GitHub route
@@ -36,19 +52,19 @@ pushed to GitHub and **GitHub Actions** does the verification. The workflow
 in `.github/workflows/ci.yml` runs on every push and pull request:
 
 - `npm ci` on Node 24,
-- typecheck (`tsc --noEmit`),
+- typecheck (`tsc --noEmit`) for the core **and** the desktop code,
 - the full vitest suite,
+- the desktop bundle build (`electron-vite build`),
 
 on **both `ubuntu-latest` and `windows-latest`**. The windows-latest job
 matters: the development VM is Linux, so the Windows runner is how Windows
 behaviour (path semantics, process spawning, test results) gets verified on
-every push instead of only at the end. In Milestone 5, the Electron desktop
-packaging for Windows will likewise run on the `windows-latest` Actions
-runner and the installer will ship via **GitHub Releases**.
-
-Until the repository's first push, CI has not run yet — local results are
-recorded in `TESTING.md`, and nothing here claims a CI pass before it
-happens.
+every push instead of only at the end. A second workflow,
+`.github/workflows/release.yml`, builds the Windows NSIS installer on
+`windows-latest` when a `v*` tag is pushed and publishes it to the GitHub
+Release (manual runs upload it as a workflow artifact instead). Local
+results are recorded in `TESTING.md`; nothing there claims a CI pass
+before it has happened.
 
 ## CLI usage
 
@@ -129,7 +145,7 @@ Notes:
   cannot produce valid tool calls, the agent loop reports the malformed
   response instead of executing anything.
 - A remote endpoint can be configured the same way, but ForgeAgent labels it
-  **remote** in its output, and it is only ever used if *you* configured it.
+  **remote** in its output, and it is only ever used if _you_ configured it.
   There is no automatic fallback from local to remote.
 
 ## Commands, approval, and checkpoints
@@ -153,7 +169,7 @@ Approval rules (PRD FR-06/FR-07):
   stripped, a 120 s default timeout, and capped output.
 
 Restoring a git checkpoint (checkpoints never move your branch or index;
-restoring is always a command *you* run explicitly):
+restoring is always a command _you_ run explicitly):
 
 ```bash
 # See your checkpoints
@@ -167,21 +183,97 @@ git restore --source refs/forgeagent/checkpoints/<id> -- .
 git show refs/forgeagent/checkpoints/<id>:src/config.ts
 ```
 
+**Files created after the checkpoint are NOT removed by `git restore`** —
+it only writes back what the checkpoint contains. To return fully to the
+checkpointed state, compare the checkpoint's file list with your working
+tree and delete the extras yourself, after reviewing them:
+
+```bash
+git ls-tree -r --name-only refs/forgeagent/checkpoints/<id>   # what the checkpoint holds
+git status --porcelain                                        # untracked files not in that list are post-checkpoint additions — delete them manually if you want them gone
+```
+
+This exact procedure is exercised end-to-end by the recovery test in
+`tests/adversarial.test.ts` (modify + delete + add, then restore).
+
 Restoring a backup checkpoint: copy the files from
 `.forgeagent/checkpoints/<id>/files/` back over the workspace;
 `manifest.json` in that folder lists each file's SHA-256 so you can verify
 the copies.
 
+## Desktop app
+
+The desktop app is an Electron + React window over the **same** core the
+CLI uses — same tools, same sandbox, same approval rules, same SQLite
+store. It adds no behaviour of its own; it is a safer, clearer way to
+watch and approve what the agent does.
+
+```bash
+npm run dev:desktop     # electron-vite dev server + app window
+npm run build:desktop   # production bundle into out/
+```
+
+Build outputs: `out/main/` (main process), `out/preload/` (the sandboxed
+bridge), `out/renderer/` (the React UI). Packaged installer:
+`npm run dist:win` (electron-builder → NSIS, output in `release/`), or
+download the release build — see `SETUP.md`. From a bundle, the app also
+runs unpackaged via `npx electron .` after a build.
+
+What each part of the window does:
+
+- **Workspace sidebar (left):** Open folder… (native dialog), a lazy file
+  tree that only ever shows what the sandboxed core listing returns
+  (secret files and excluded folders never appear), git change
+  indicators, a Refresh button, and a Create checkpoint button (which
+  asks for approval like everything else). Clicking a file opens a
+  read-only preview.
+- **Conversation (centre):** describe a task and Send (Enter sends,
+  Shift+Enter adds a line). Agent messages, the final answer, and the
+  run's checks summary (passed/failed with the real last exit code)
+  appear here, plus a Stop button while a run is active.
+- **Approval cards:** whenever the core needs a decision — a file edit, a
+  command, a checkpoint — a card appears with the exact details: the
+  unified diff for edits, the exact command + working directory + risk
+  level for commands. Approve/Reject are explicit clicks; there is no
+  other way to approve, and closing the window denies everything pending.
+- **Activity tab:** the live event stream of the current run (tool calls,
+  command results with exit codes and output excerpts, approval
+  decisions) and the stored audit trail from SQLite, refreshable.
+- **Diff tab:** diffs from proposed edits and `show_diff` results, plus a
+  "Show git diff" button for the working tree.
+- **History tab:** the sessions stored in the local database (the store
+  keeps session metadata and audit events, not transcripts — the detail
+  view shows exactly what is stored) and a Clear history button behind an
+  explicit confirm.
+- **Settings tab:** model settings (endpoint URL, model, Test connection
+  showing the real result and the LOCAL/REMOTE label), the API key field,
+  and the safety rules the core enforces, shown read-only because they
+  are core behaviour, not UI preferences. The theme (dark/light) is
+  switched in the window header and persisted.
+
+**API key handling:** a key entered in Settings is sent to the main
+process and kept **only in memory for that session** — it is never
+written to SQLite, logs, or audit events, it is never echoed back to the
+UI (the UI only shows whether a key is set), and it is gone when the app
+exits. A key from the `FORGEAGENT_API_KEY` environment variable works the
+same way it does for the CLI.
+
 ## What's not here yet (honest list)
 
-- The Electron + React desktop app — Milestone 4.
-- Windows packaging and a full PRD acceptance run — Milestone 5.
 - The repair loop is verified with scripted (mock) providers only; an
-  end-to-end repair driven by a **real** model has **not** been run.
+  end-to-end repair driven by a **real** model has **not** been run
+  (PRD acceptance criteria 2, 3, 7 — see `ACCEPTANCE.md`).
 - The real local-model connection test has **not** been run on the
   development machine (no endpoint exists there); see `TESTING.md`.
+- The desktop UI has not had a human visual QA pass (no inspectable
+  display in the development environment); it is verified by build,
+  headless boot smoke, and renderer tests.
+- PRD Phase 5 optional extensions (other providers, browser automation,
+  IDE integrations) are out of scope for the MVP and not implemented.
 
 ## Troubleshooting
+
+The full troubleshooting table lives in `SETUP.md`. The short version:
 
 - **`test-connection` fails with a connection error** — the model server is
   not running or the URL/port is wrong. Start LM Studio's server or

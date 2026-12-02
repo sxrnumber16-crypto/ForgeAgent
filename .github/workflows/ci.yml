@@ -18,6 +18,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    env:
+      # Bundling the desktop app does not need the ~150 MB Electron binary;
+      # skipping the download keeps installs fast and reliable on both
+      # OSes. The binary itself is exercised by the local smoke test
+      # (see TESTING.md).
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,3 +35,7 @@ jobs:
         run: npm run typecheck
       - name: Tests (vitest)
         run: npm test
+      - name: Typecheck desktop (tsc --noEmit)
+        run: npm run typecheck:desktop
+      - name: Build desktop bundle (electron-vite)
+        run: npm run build:desktop

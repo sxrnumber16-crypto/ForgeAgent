@@ -4,13 +4,83 @@ How to run the checks, and the **actual** verification status of the current
 build. This file is updated with real results after every milestone; a check
 is only ever listed as passed if it was run and passed.
 
+## Milestone 5 — 2026-12-01 (v1.0.0)
+
+Gates (all local, this VM):
+
+| Check                               | Result                                                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run format:check`              | PASS                                                                                                                                              |
+| `npm run typecheck`                 | PASS                                                                                                                                              |
+| `npm run typecheck:desktop`         | PASS                                                                                                                                              |
+| `npx vitest run`                    | **PASS — 15 test files, 97/97 tests** (75 pre-existing + 22 new)                                                                                  |
+| `npm run build`                     | PASS                                                                                                                                              |
+| `npm run build:desktop`             | PASS (`out/main`, `out/preload`, `out/renderer`)                                                                                                  |
+| `npm run dist:win` (local, Linux)   | **PARTIAL — final NSIS step FAILED, exact error below**                                                                                           |
+| CI release workflow (`release.yml`) | **PENDING CI** — runs on windows-latest when the parent pushes the `v1.0.0` tag / dispatches the workflow; not yet run at the time of this commit |
+
+New coverage:
+
+- `tests/adversarial.test.ts` (19 tests): path attacks (`../` chains,
+  absolute POSIX/Windows/UNC paths, backslash traversal, null bytes,
+  trailing dot/space names, mid-path symlink, symlink loop);
+  secret-named files in subfolders unreachable by list/read/search; a
+  canary secret planted in `.env` asserted absent from all tool
+  results, the checkpoint backup (walked on disk), and every SQLite
+  audit row; approval bypass under the deny-all default (edits,
+  commands, checkpoints — zero side effects) and stale-proposal
+  tampering; shell-metacharacter command arguments arriving as single
+  literal argv entries; adversarial env names stripped from the child
+  environment; remote endpoints labelled with the REMOTE warning;
+  non-http(s) provider URLs rejected; truncation/search/edit bounds;
+  and the README checkpoint-restore procedure executed end-to-end
+  (modify + delete + add → restore → original state).
+  Two defects were found by this suite and fixed — null-byte paths
+  (now a typed `INVALID_INPUT` for all tools) and non-http(s) provider
+  URLs (now rejected in the provider constructor). Details in
+  `SECURITY.md`.
+- `tests/perf-sanity.test.ts` (3 tests): a generated workspace of
+  ~1,500 files across 200 directories — listing counts and caps,
+  search finds a unique token with bounded results after scanning all
+  files, manifest detection works.
+- Dependency review: `npm audit` is **blocked** in this environment
+  (registry proxy: `403 … policy_denied` on the audit endpoint — the
+  command was run; that refusal is its real output). The review was
+  instead executed against the GitHub Advisory Database API over the
+  full lockfile inventory: 230 unique packages / 8 confirmed findings
+  before remediation → 224 packages / 2 findings after (`diff` → 8.0.4,
+  `vitest` → 4.1.12; tinypool removed). Remaining two findings and
+  decisions are recorded in `SECURITY.md`.
+
+`npm run dist:win` local outcome (exact): electron-vite built the app;
+electron-builder assembled `release/win-unpacked/` and the NSIS payload
+(the produced `app.asar` was inspected and contains `out/main/index.js`
+plus the runtime dependencies `diff` and `zod`), then the final NSIS
+installer assembly failed: **`wine process failed ENOENT … spawn wine
+ENOENT`** — electron-builder needs Wine to finish an NSIS build on
+Linux, and Wine is not installed on this VM. The 190 KB
+`ForgeAgent Setup 1.0.0.exe` stub it left behind is **not** a valid
+installer and was deleted with the rest of `release/`. The authoritative
+installer build is the windows-latest release workflow (**PENDING CI**).
+
+Still **NOT RUN** after Milestone 5 (unchanged, by environment):
+
+- Real local-model connection test and any real-model agent run —
+  no LM Studio/Ollama endpoint exists on this VM. PRD acceptance
+  criteria 2, 3, 7 stay NOT RUN in `ACCEPTANCE.md` for this reason.
+- Human visual QA of the desktop UI (no inspectable display).
+- Installing and running the packaged `.exe` on a real Windows machine
+  (depends on the PENDING CI release build, then on Salman's PC).
+
 ## Commands
 
 ```bash
-npm run format:check   # prettier --check
-npm run typecheck      # tsc --noEmit (strict)
-npm test               # vitest run — full suite
-npm run build          # tsc → dist/
+npm run format:check      # prettier --check
+npm run typecheck         # tsc --noEmit (strict) — core
+npm run typecheck:desktop # tsc --noEmit — desktop main/preload + renderer
+npm test                  # vitest run — full suite
+npm run build             # tsc → dist/
+npm run build:desktop     # electron-vite → out/ (main, preload, renderer)
 ```
 
 ## What the suite covers
@@ -45,6 +115,59 @@ npm run build          # tsc → dist/
   pass yields `checks.status: "passed"` with real attempt counts; endless
   failure stops at the repair bound (`stopReason: "repair_limit"`);
   no commands ⇒ `checks.status: "not_run"`.
+- Desktop (Milestone 4): `ApprovalBroker` — approve resolves true, reject
+  resolves false, `denyAll` (window close / cancel) resolves false, an
+  unknown or already-answered approval id is ignored, a missing renderer
+  or a throwing push channel denies instead of hanging. `DesktopCore`
+  handlers (Electron-free, tested directly) — settings round-trip through
+  a real `ForgeStore` file and across instances; `settings:set` refuses
+  API-key-like keys and unknown keys; the session API key is provably
+  memory-only (a fresh instance over the same store does not have it);
+  `files:list` hides secret files and excluded directories; `files:read`
+  of a secret is a typed refusal; a second `agent:run` while one is in
+  progress (against a gated stub provider) is rejected, and cancelling
+  the first still delivers its completion. Renderer smoke tests (jsdom +
+  Testing Library, fake `window.forge` bridge defined in the test) —
+  main regions and empty states render with no workspace open; the
+  Settings screen shows the provider fields, the password-type key field
+  and the session-only note; History and Diff tabs show their empty
+  states.
+
+## Verification status — Milestone 4 (2026-12-01)
+
+All commands below were actually run on the development machine
+(Node v24.22.1, Linux) on 2026-12-01:
+
+- Formatting (`prettier --check`): **PASS** — all files clean.
+- Type check, core (`tsc --noEmit`, strict): **PASS**.
+- Type check, desktop (`tsc --noEmit` for main/preload/handlers and for
+  the renderer with no Node types): **PASS**.
+- Unit/integration tests (`vitest run`): **PASS — 75/75 tests, 13/13
+  files** (the Milestone 1–3 suites unchanged: paths 6, workspace 7,
+  tools 11, provider 7, agent 4, cli 4, run-command 10, checkpoint 3,
+  project-commands 5, repair-loop 3 — plus desktop-approval-broker 6,
+  desktop-handlers 6, desktop-renderer 3).
+- Build, core (`tsc -p tsconfig.build.json` → `dist/`): **PASS**.
+- Build, desktop (`electron-vite build`): **PASS** — emits
+  `out/main/index.js`, `out/preload/index.cjs`, and
+  `out/renderer/index.html` + hashed JS/CSS assets.
+- Electron binary smoke (headless, Xvfb):
+  `xvfb-run -a npx electron --no-sandbox --version` → `v45.5.0`: **PASS**.
+- Electron app smoke: `xvfb-run -a npx electron --no-sandbox . --forge-smoke`
+  starts the real app (main process, IPC handlers, sandboxed preload,
+  renderer load) and prints `FORGE_SMOKE_OK`, exit code 0: **PASS**.
+- **GUI visual verification: NOT DONE** — this environment has no display
+  a human can inspect; the smoke test proves the app boots and the
+  renderer loads, not that it looks right. Layout/visual QA happens on a
+  real machine.
+- GitHub Actions CI for the Milestone 4 commit: **NOT RUN** — the commit
+  is local; CI (ubuntu-latest + windows-latest, now including
+  `typecheck:desktop` and `build:desktop` with the Electron binary
+  download skipped) runs when the parent pushes it.
+- **Real local-model connection test (LM Studio / Ollama): NOT RUN** —
+  unchanged; no endpoint exists on the development machine.
+- **End-to-end repair with a real model: NOT RUN** — unchanged; verified
+  with scripted providers only.
 
 ## Verification status — Milestone 3 (2026-12-01)
 
@@ -97,7 +220,7 @@ All commands below were actually run on the development machine
   against a dead endpoint exited 1 with an honest `ok: false` report.
 - GitHub Actions CI (`.github/workflows/ci.yml`): **NOT RUN** — the repo
   has not been pushed yet; CI runs first on the initial push (ubuntu-latest
-  + windows-latest, Node 24, `npm ci`, typecheck, tests).
+  - windows-latest, Node 24, `npm ci`, typecheck, tests).
 - **Real local-model connection test (LM Studio / Ollama): NOT RUN** — no
   local model endpoint exists on the development machine. The
   OpenAI-compatible adapter is verified against a stub HTTP server instead.

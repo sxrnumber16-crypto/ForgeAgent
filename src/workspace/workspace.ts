@@ -10,6 +10,14 @@ export interface FileEntry {
   size?: number;
 }
 
+export interface DirEntry {
+  name: string;
+  /** Workspace-relative path (forward slashes). */
+  path: string;
+  type: "file" | "dir";
+  size?: number;
+}
+
 export interface ReadResult {
   path: string;
   content: string;
@@ -118,6 +126,41 @@ export class Workspace {
     };
     await walk(abs, rel);
     return { entries, truncated };
+  }
+
+  /**
+   * Lists ONE directory level (for tree UIs that expand lazily), applying
+   * exactly the same rules as listFiles: excluded directories are omitted
+   * and secret files are not listed at all. Symlinks are not followed.
+   */
+  async listDir(subPath = "."): Promise<{ path: string; entries: DirEntry[] }> {
+    const { abs, rel } = this.resolve(subPath);
+    const st = await stat(abs).catch(() => null);
+    if (!st) throw new ForgeError("NOT_FOUND", `Path not found in workspace: ${subPath}`);
+    if (!st.isDirectory()) {
+      throw new ForgeError("NOT_A_FILE", `Path is not a folder: ${subPath}`);
+    }
+    const items = await readdir(abs, { withFileTypes: true });
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    const entries: DirEntry[] = [];
+    for (const item of items) {
+      const childRel = rel ? `${rel}/${item.name}` : item.name;
+      if (item.isDirectory()) {
+        if (isExcludedDir(item.name)) continue;
+        entries.push({ name: item.name, path: childRel, type: "dir" });
+      } else if (item.isFile()) {
+        if (isSecretPath(childRel)) continue; // secrets are not even listed
+        const s = await stat(join(abs, item.name)).catch(() => null);
+        entries.push({
+          name: item.name,
+          path: childRel,
+          type: "file",
+          ...(s ? { size: s.size } : {}),
+        });
+      }
+      // Symlinks and special files are intentionally not followed/listed.
+    }
+    return { path: rel, entries };
   }
 
   async readFile(userPath: string, maxBytes: number = LIMITS.maxReadBytes): Promise<ReadResult> {

@@ -56,6 +56,16 @@ export interface ResolvedPath {
  *     a symlink leading outside ⇒ SYMLINK_ESCAPE.
  */
 export function resolveInsideWorkspace(root: string, userPath: string): ResolvedPath {
+  // A null byte can never appear in a real filesystem path; Node's fs APIs
+  // reject it with an untyped TypeError deep inside tool execution. Refuse
+  // it here, at the choke point, with a typed error (found by the
+  // Milestone 5 adversarial suite: propose_file_edit accepted such a path).
+  if (userPath.includes("\0")) {
+    throw new ForgeError(
+      "INVALID_INPUT",
+      `Path contains a null byte and was rejected: ${JSON.stringify(userPath)}`,
+    );
+  }
   const candidate = isAbsolute(userPath) ? resolve(userPath) : resolve(root, userPath);
   if (!isInside(root, candidate)) {
     throw new ForgeError(

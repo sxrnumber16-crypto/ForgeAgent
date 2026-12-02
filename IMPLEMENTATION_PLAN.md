@@ -31,35 +31,35 @@
 
 ## 2. Decisions already made (locked, not re-litigated)
 
-| Decision | Choice | Source |
-|---|---|---|
-| Product name | **ForgeAgent** (PRD placeholder kept) | Salman, 2026-12-01 |
-| Desktop framework | **Electron + React** — one framework only, Milestone 4 | Salman, 2026-12-01 |
-| Execution surface order | **CLI first**, desktop wraps the same core | PRD §6, Master Prompt §4 |
-| Language / runtime | TypeScript (strict) on Node.js LTS (developed on Node 24) | PRD §6 |
-| Local model default | OpenAI-compatible local endpoint; **no silent cloud fallback, ever** | PRD §5, Master Prompt §2.9 |
+| Decision                | Choice                                                               | Source                     |
+| ----------------------- | -------------------------------------------------------------------- | -------------------------- |
+| Product name            | **ForgeAgent** (PRD placeholder kept)                                | Salman, 2026-12-01         |
+| Desktop framework       | **Electron + React** — one framework only, Milestone 4               | Salman, 2026-12-01         |
+| Execution surface order | **CLI first**, desktop wraps the same core                           | PRD §6, Master Prompt §4   |
+| Language / runtime      | TypeScript (strict) on Node.js LTS (developed on Node 24)            | PRD §6                     |
+| Local model default     | OpenAI-compatible local endpoint; **no silent cloud fallback, ever** | PRD §5, Master Prompt §2.9 |
 
 ## 3. Architecture and module boundaries
 
-Single npm package (monorepo tooling deferred until the desktop app lands in
-Milestone 4 — a second package would add build complexity without benefit yet),
-with strict internal module folders under `src/`:
+Single npm package (the desktop app landed in Milestone 4 inside the same
+package, as planned — no monorepo split was needed), with strict internal
+module folders under `src/`:
 
-| Module | Folder | Responsibility | May depend on |
-|---|---|---|---|
-| shared | `src/shared/` | Typed errors, config loading, structured logger, size limits | nothing |
-| providers | `src/providers/` | `ModelProvider` interface, OpenAI-compatible adapter, mock provider for tests | shared |
-| workspace | `src/workspace/` | Canonical-path sandboxing, safe list/read/search, manifest detection, unified diff | shared |
-| policy | `src/policy/` | Permission model, risk classification, approval handler contract | shared |
-| git | `src/git/` | `git status` / `git diff` via argument-array process spawn, bounded output | shared, workspace |
-| storage | `src/storage/` | SQLite (sessions, audit events, settings) + migrations | shared |
-| tools | `src/tools/` | The 12 PRD tools: strict schemas, structured results, audit recording | shared, workspace, policy, git, storage |
-| agent-core | `src/agent-core/` | Bounded tool loop: validate → policy → approve → execute → report; cancellation | providers, tools, policy, storage |
-| cli | `src/cli/` | Command-line surface over agent-core/tools; interactive approval prompts | all of the above |
-| desktop | *(Milestone 4)* | Electron + React UI over the same core | agent-core |
+| Module     | Folder            | Responsibility                                                                                                                                              | May depend on                           |
+| ---------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| shared     | `src/shared/`     | Typed errors, config loading, structured logger, size limits                                                                                                | nothing                                 |
+| providers  | `src/providers/`  | `ModelProvider` interface, OpenAI-compatible adapter, mock provider for tests                                                                               | shared                                  |
+| workspace  | `src/workspace/`  | Canonical-path sandboxing, safe list/read/search, manifest detection, unified diff                                                                          | shared                                  |
+| policy     | `src/policy/`     | Permission model, risk classification, approval handler contract                                                                                            | shared                                  |
+| git        | `src/git/`        | `git status` / `git diff` via argument-array process spawn, bounded output                                                                                  | shared, workspace                       |
+| storage    | `src/storage/`    | SQLite (sessions, audit events, settings) + migrations                                                                                                      | shared                                  |
+| tools      | `src/tools/`      | The 12 PRD tools: strict schemas, structured results, audit recording                                                                                       | shared, workspace, policy, git, storage |
+| agent-core | `src/agent-core/` | Bounded tool loop: validate → policy → approve → execute → report; cancellation                                                                             | providers, tools, policy, storage       |
+| cli        | `src/cli/`        | Command-line surface over agent-core/tools; interactive approval prompts                                                                                    | all of the above                        |
+| desktop    | `src/desktop/`    | Electron + React UI over the same core: main process + `DesktopCore` handlers + `ApprovalBroker`, sandboxed preload bridge, React renderer (no Node access) | agent-core, tools, storage, shared      |
 
 Rules: modules never reach sideways into each other's internals; the CLI and the
-future desktop UI contain **no** business logic of their own — they call tools /
+desktop UI contain **no** business logic of their own — they call tools /
 agent-core. Repository files, command output and model output are treated as
 untrusted data everywhere (PRD §11).
 
@@ -68,8 +68,8 @@ untrusted data everywhere (PRD §11).
 ```ts
 interface ModelProvider {
   readonly id: string;
-  readonly isLocal: boolean;          // derived from endpoint host, shown to the user
-  testConnection(): Promise<ConnectionReport>;   // GET {baseUrl}/models
+  readonly isLocal: boolean; // derived from endpoint host, shown to the user
+  testConnection(): Promise<ConnectionReport>; // GET {baseUrl}/models
   complete(req: CompletionRequest, signal?: AbortSignal): Promise<CompletionResponse>;
 }
 ```
@@ -100,20 +100,20 @@ interface ModelProvider {
 
 ### 5.1 Tools (PRD §10) — status after Milestone 3
 
-| Tool | Risk | Approval | M2 status |
-|---|---|---|---|
-| `list_files` | read | no | **Implemented + tested** |
-| `read_file` | read | no | **Implemented + tested** (size-capped) |
-| `search_files` | read | no | **Implemented + tested** (bounded results) |
-| `read_project_manifest` | read | no | **Implemented + tested** |
-| `propose_file_edit` | read (no write) | no | **Implemented + tested** (returns diff + proposal id) |
-| `show_diff` | read | no | **Implemented + tested** (real unified diff) |
-| `apply_file_edit` | write | **yes — explicit** | **Implemented + tested** (denied ⇒ file untouched; stale ⇒ refused) |
-| `get_git_status` | read | no | **Implemented + tested** |
-| `get_git_diff` | read | no | **Implemented + tested** |
-| `request_user_approval` | meta | — | **Implemented + tested** |
-| `run_command` | execute | yes — every command (MVP) | **Implemented + tested (Milestone 3).** No shell (`spawn`, `shell: false`), sandbox cwd, secret-stripped environment, per-stream output caps, timeout with process-tree kill, cancellation via the run's AbortSignal, risk classification surfaced in the approval request. |
-| `create_checkpoint` | write (git) | yes | **Implemented + tested (Milestone 3).** Git workspaces: commit on `refs/forgeagent/checkpoints/<id>` via a temporary index (HEAD/branch/index/working tree untouched). Non-git: bounded backup under `.forgeagent/checkpoints/<id>/` with a SHA-256 manifest. Secrets never included. |
+| Tool                    | Risk            | Approval                  | M2 status                                                                                                                                                                                                                                                                             |
+| ----------------------- | --------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_files`            | read            | no                        | **Implemented + tested**                                                                                                                                                                                                                                                              |
+| `read_file`             | read            | no                        | **Implemented + tested** (size-capped)                                                                                                                                                                                                                                                |
+| `search_files`          | read            | no                        | **Implemented + tested** (bounded results)                                                                                                                                                                                                                                            |
+| `read_project_manifest` | read            | no                        | **Implemented + tested**                                                                                                                                                                                                                                                              |
+| `propose_file_edit`     | read (no write) | no                        | **Implemented + tested** (returns diff + proposal id)                                                                                                                                                                                                                                 |
+| `show_diff`             | read            | no                        | **Implemented + tested** (real unified diff)                                                                                                                                                                                                                                          |
+| `apply_file_edit`       | write           | **yes — explicit**        | **Implemented + tested** (denied ⇒ file untouched; stale ⇒ refused)                                                                                                                                                                                                                   |
+| `get_git_status`        | read            | no                        | **Implemented + tested**                                                                                                                                                                                                                                                              |
+| `get_git_diff`          | read            | no                        | **Implemented + tested**                                                                                                                                                                                                                                                              |
+| `request_user_approval` | meta            | —                         | **Implemented + tested**                                                                                                                                                                                                                                                              |
+| `run_command`           | execute         | yes — every command (MVP) | **Implemented + tested (Milestone 3).** No shell (`spawn`, `shell: false`), sandbox cwd, secret-stripped environment, per-stream output caps, timeout with process-tree kill, cancellation via the run's AbortSignal, risk classification surfaced in the approval request.           |
+| `create_checkpoint`     | write (git)     | yes                       | **Implemented + tested (Milestone 3).** Git workspaces: commit on `refs/forgeagent/checkpoints/<id>` via a temporary index (HEAD/branch/index/working tree untouched). Non-git: bounded backup under `.forgeagent/checkpoints/<id>/` with a SHA-256 manifest. Secrets never included. |
 
 Every tool: zod-validated strict input schema, canonical-path checks, bounded
 input/output sizes, structured result (`{ ok: true, data }` /
@@ -129,7 +129,7 @@ input/output sizes, structured result (`{ ok: true, data }` /
   user-typed approval for that single invocation (documented in README).
   There is no silent/auto approval path.
 - **execute** (run_command): implemented in Milestone 3 — approval for
-  *every* command (no allowlist auto-approval in the MVP), with the exact
+  _every_ command (no allowlist auto-approval in the MVP), with the exact
   command, resolved cwd and risk classification shown in the approval
   request; timeout, per-stream output caps, process-tree kill, and
   cancellation are enforced. Elevated-risk commands (recursive/forced
@@ -217,14 +217,14 @@ diffs), `typescript`, `vitest`, `prettier`, `@types/node`, `@types/diff`.
 
 ## 9. Phases and acceptance criteria
 
-| Phase (PRD §14) | Master-prompt milestone | Scope in this build |
-|---|---|---|
-| Phase 0 — Foundation | Milestone 1 | This plan, TS setup, config/errors/logging, provider + tool interfaces, storage. |
-| Phase 1 — CLI agent MVP | Milestone 2 | Workspace sandbox, read/list/search tools, propose→diff→approve→apply, git status/diff, audit, CLI, mock-provider agent loop. |
-| Phase 2 — Build/test intelligence | Milestone 3 | `run_command` (approval-gated, caps, cancellation), `create_checkpoint`, project check-command detection, bounded repair loop. **Built 2026-12-01** — see TESTING.md for the verification status (mock-driven repair tests; a repair loop driven by a real model remains NOT RUN). |
-| Phase 3 — Desktop application | Milestone 4 | Electron + React UI. **Not in this build.** |
-| Phase 4 — Hardening | Milestone 5 | Adversarial test expansion, dependency review, Windows packaging, acceptance run. **Not in this build.** |
-| Phase 5 — Optional extensions | — | Out of scope until MVP acceptance. |
+| Phase (PRD §14)                   | Master-prompt milestone | Scope in this build                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 0 — Foundation              | Milestone 1             | This plan, TS setup, config/errors/logging, provider + tool interfaces, storage.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Phase 1 — CLI agent MVP           | Milestone 2             | Workspace sandbox, read/list/search tools, propose→diff→approve→apply, git status/diff, audit, CLI, mock-provider agent loop.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Phase 2 — Build/test intelligence | Milestone 3             | `run_command` (approval-gated, caps, cancellation), `create_checkpoint`, project check-command detection, bounded repair loop. **Built 2026-12-01** — see TESTING.md for the verification status (mock-driven repair tests; a repair loop driven by a real model remains NOT RUN).                                                                                                                                                                                                                                                     |
+| Phase 3 — Desktop application     | Milestone 4             | Electron + React UI over the same core: typed IPC contract, ApprovalBroker (pending approvals resolve deny on window close/cancel), persisted settings (provider/theme) with session-only API keys, session history + audit views. **Built 2026-12-01** — see TESTING.md (headless boot smoke PASS; GUI visual verification NOT DONE — no inspectable display in the dev environment).                                                                                                                                                 |
+| Phase 4 — Hardening               | Milestone 5             | Adversarial test expansion, dependency review, Windows packaging, acceptance run. **Done locally (v1.0.0) except CI release verification** — 19-test adversarial suite (2 defects found & fixed), dependency review vs the GitHub Advisory DB, electron-builder NSIS config + `release.yml` workflow, `SETUP.md`, `ACCEPTANCE.md` (9/12 PASS; criteria 2/3/7 NOT RUN — no real model endpoint in the dev environment). The windows-latest release run closes after push; the real-model items close on Salman's PC — see `TESTING.md`. |
+| Phase 5 — Optional extensions     | —                       | Out of scope until MVP acceptance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 **Milestone 1+2 acceptance (this build):** docs complete; `tsc --noEmit`
 clean; full vitest suite green; CLI can open a workspace, list/read/search it,
