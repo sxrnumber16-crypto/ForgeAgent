@@ -43,7 +43,10 @@ jobs:
       - name: Build desktop bundle (electron-vite)
         run: npm run build:desktop
       - name: Build Windows installer (electron-builder, NSIS)
-        run: npx electron-builder --win
+        # --publish never: on tag runs electron-builder otherwise tries to
+        # publish to GitHub itself and fails without a GH_TOKEN. Publishing
+        # is the dedicated softprops step below, using the workflow token.
+        run: npx electron-builder --win --publish never
       - name: Upload installer as workflow artifact (manual runs)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
