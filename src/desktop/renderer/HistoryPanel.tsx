@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { IpcSessionInfo, SessionDetail } from "../shared/ipc-types";
+import { IconClock } from "./icons";
 
 /**
  * Session history: the sessions and audit events actually stored in the
@@ -61,6 +62,9 @@ export function HistoryPanel({
 
       {sessions.length === 0 ? (
         <div className="empty">
+          <span className="empty-icon">
+            <IconClock size={26} />
+          </span>
           No stored sessions yet. Opening a workspace starts a session; its audit events are stored
           locally.
         </div>
@@ -94,13 +98,14 @@ export function HistoryPanel({
           ) : (
             detail.events.map((ev) => (
               <div key={ev.id} className="audit-item">
-                <div>
+                <div className="summary-row">
+                  <span className={`status-dot ${ev.ok ? "ok" : "fail"}`} />
+                  <span>{ev.summary}</span>
                   {ev.ok ? (
                     <span className="badge ok">ok</span>
                   ) : (
                     <span className="badge err">fail</span>
-                  )}{" "}
-                  {ev.summary}
+                  )}
                 </div>
                 <div className="meta">
                   {ev.ts} · {ev.kind}

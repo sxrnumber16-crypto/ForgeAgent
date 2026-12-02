@@ -1,9 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { z } from "zod";
+import {
+  commandApprovalPolicy,
+  outsideReferencedPaths,
+  referencedPaths,
+} from "../agent/approval-policy.js";
 import { ForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
-import { isSecretPath } from "../workspace/paths.js";
+import { isEscapeError, isSecretPath, lexicalAbsolutePath } from "../workspace/paths.js";
 import type { Tool } from "./types.js";
 
 const schema = z
@@ -20,9 +26,29 @@ type Input = z.infer<typeof schema>;
 
 export type CommandRiskLevel = "standard" | "elevated";
 
+/**
+ * Machine-readable risk categories. The approval policy
+ * (src/agent/approval-policy.ts) keys its ask/auto decision off these:
+ * install, publish, privilege, download_exec, credential, disk,
+ * shutdown, and upload always ask; deletion and destructive ask only
+ * when they reach outside the workspace.
+ */
+export type CommandCategory =
+  | "install"
+  | "publish"
+  | "privilege"
+  | "download_exec"
+  | "credential"
+  | "disk"
+  | "shutdown"
+  | "upload"
+  | "deletion"
+  | "destructive";
+
 export interface CommandRisk {
   level: CommandRiskLevel;
   reasons: string[];
+  categories: CommandCategory[];
 }
 
 const EXECUTABLE_SUFFIX = /\.(exe|cmd|bat|com|ps1)$/i;
@@ -36,19 +62,26 @@ function hasShortFlag(args: string[], letters: string): boolean {
 }
 
 /**
- * Classifies a command for the approval prompt (PRD FR-06: destructive
- * commands, privilege escalation, disk formatting, credential access and
- * broad deletion require elevated attention). "Elevated" never auto-blocks
- * in the MVP and never auto-approves: it is surfaced to the human, who
- * decides, and recorded in the audit trail. Package installs that run
- * scripts (e.g. `npm install`) are deliberately standard — they are a
- * normal, repetitive part of the build/test loop.
+ * Classifies a command for the approval policy and prompt (PRD FR-06;
+ * categories extended in v1.2 for the smart approval policy). The
+ * classifier never blocks anything itself: it reports a level, human
+ * reasons, and machine categories; src/agent/approval-policy.ts decides
+ * from those (plus the paths the command references) whether the user
+ * must approve. Package installs are "install" category — under the
+ * v1.2 policy they always ask, because they run third-party code and
+ * change the machine, unlike the build/test loop's own commands.
  */
 export function classifyCommand(command: string, args: string[]): CommandRisk {
   const reasons: string[] = [];
+  const categories = new Set<CommandCategory>();
+  const flag = (reason: string, category: CommandCategory): void => {
+    reasons.push(reason);
+    categories.add(category);
+  };
   const exe = executableName(command);
   const lowerArgs = args.map((a) => a.toLowerCase());
   const joined = lowerArgs.join(" ");
+  const sub = lowerArgs[0] ?? "";
 
   // Broad / recursive / forced deletion.
   if (
@@ -58,22 +91,22 @@ export function classifyCommand(command: string, args: string[]): CommandRisk {
       lowerArgs.includes("--recursive") ||
       lowerArgs.includes("--force"))
   ) {
-    reasons.push("recursive or forced deletion (rm)");
+    flag("recursive or forced deletion (rm)", "deletion");
   }
   if (
     (exe === "del" || exe === "erase") &&
     (lowerArgs.includes("/s") || lowerArgs.includes("/q"))
   ) {
-    reasons.push("recursive or quiet deletion (del /s /q)");
+    flag("recursive or quiet deletion (del /s /q)", "deletion");
   }
   if ((exe === "rmdir" || exe === "rd") && lowerArgs.includes("/s")) {
-    reasons.push("recursive directory deletion (rmdir /s)");
+    flag("recursive directory deletion (rmdir /s)", "deletion");
   }
   if (
     (joined.includes("remove-item") || exe === "remove-item") &&
     (joined.includes("-recurse") || joined.includes("-force"))
   ) {
-    reasons.push("recursive or forced deletion (Remove-Item)");
+    flag("recursive or forced deletion (Remove-Item)", "deletion");
   }
 
   // Disk / format tools.
@@ -85,17 +118,17 @@ export function classifyCommand(command: string, args: string[]): CommandRisk {
     exe === "fdisk" ||
     exe === "parted"
   ) {
-    reasons.push("disk or format tool");
+    flag("disk or format tool", "disk");
   }
 
   // Privilege escalation.
   if (["sudo", "runas", "su", "doas", "pkexec"].includes(exe)) {
-    reasons.push("privilege escalation");
+    flag("privilege escalation", "privilege");
   }
 
   // Shutdown / reboot.
   if (["shutdown", "reboot", "halt", "poweroff"].includes(exe)) {
-    reasons.push("shutdown or reboot");
+    flag("shutdown or reboot", "shutdown");
   }
 
   // Credential / secret access: naming a secret file, a credential store,
@@ -105,36 +138,106 @@ export function classifyCommand(command: string, args: string[]): CommandRisk {
     return isSecretPath(base) || base === ".env" || a.toLowerCase().includes("credential");
   });
   if (namesSecret || joined.includes("id_rsa") || joined.includes("id_ed25519")) {
-    reasons.push("names a secret file or credential store");
+    flag("names a secret file or credential store", "credential");
   }
   if ((exe === "env" || exe === "printenv") && args.length === 0) {
-    reasons.push("dumps the full process environment");
+    flag("dumps the full process environment", "credential");
   }
   if (exe === "set" && args.length === 0) {
-    reasons.push("dumps the full shell environment");
+    flag("dumps the full shell environment", "credential");
   }
   if (
     ["cmdkey", "secret-tool"].includes(exe) ||
     (exe === "security" && lowerArgs.includes("find-generic-password"))
   ) {
-    reasons.push("accesses an OS credential store");
+    flag("accesses an OS credential store", "credential");
+  }
+
+  // Package installs / adds (v1.2): npm/pnpm/yarn/bun install|add,
+  // pip install, gem/bundle install, cargo add|install, go get|install,
+  // and the OS package managers. A -g/--global flag on any of these is
+  // the same category — it is already covered by the subcommand match.
+  const nodePm = ["npm", "pnpm", "bun"].includes(exe) && ["install", "add", "i"].includes(sub);
+  const yarnAdd =
+    exe === "yarn" &&
+    (sub === "add" || sub === "install" || (sub === "global" && lowerArgs[1] === "add"));
+  const pipInstall =
+    (["pip", "pip3"].includes(exe) && sub === "install") ||
+    (["python", "python3", "py"].includes(exe) &&
+      lowerArgs[0] === "-m" &&
+      lowerArgs[1] === "pip" &&
+      lowerArgs[2] === "install");
+  const rubyInstall = ["gem", "bundle"].includes(exe) && sub === "install";
+  const cargoInstall = exe === "cargo" && (sub === "add" || sub === "install");
+  const goInstall = exe === "go" && (sub === "get" || sub === "install");
+  const osInstall =
+    (["apt", "apt-get", "brew", "choco", "scoop"].includes(exe) && sub === "install") ||
+    (exe === "winget" && (sub === "install" || sub === "add"));
+  if (nodePm || yarnAdd || pipInstall || rubyInstall || cargoInstall || goInstall || osInstall) {
+    flag("package install or add (runs third-party code, changes the machine)", "install");
+  }
+
+  // Publishing / deploy (v1.2): anything that sends work off this machine.
+  if (["npm", "pnpm", "yarn", "bun"].includes(exe) && sub === "publish") {
+    flag("publishes a package", "publish");
+  }
+  if (exe === "docker" && sub === "push") {
+    flag("pushes a container image", "publish");
+  }
+  if (exe === "gh" && sub === "release") {
+    flag("creates or uploads a GitHub release", "publish");
+  }
+  if (
+    ["vercel", "netlify", "firebase", "wrangler", "flyctl", "fly", "heroku", "surge"].includes(
+      exe,
+    ) &&
+    (lowerArgs.includes("deploy") || lowerArgs.length === 0)
+  ) {
+    flag("deploys to a remote service", "publish");
+  }
+
+  // Download-and-execute (v1.2): a shell handed remote content, a piped
+  // download, or PowerShell Invoke-Expression over fetched content.
+  // (ForgeAgent itself never uses a shell; these patterns appear inside
+  // `bash -c "…"` / `powershell -Command "…"` argument strings.)
+  const hasUrl = lowerArgs.some((a) => a.includes("http://") || a.includes("https://"));
+  if (["sh", "bash", "zsh", "dash"].includes(exe) && hasUrl) {
+    flag("shell executing remote content", "download_exec");
+  }
+  if (
+    (joined.includes("curl") || joined.includes("wget")) &&
+    (joined.includes("| sh") ||
+      joined.includes("|sh") ||
+      joined.includes("| bash") ||
+      joined.includes("|bash") ||
+      joined.includes("$("))
+  ) {
+    flag("download piped into a shell", "download_exec");
+  }
+  if (
+    joined.includes("invoke-expression") ||
+    joined.includes("downloadstring") ||
+    (["powershell", "pwsh"].includes(exe) &&
+      hasUrl &&
+      (joined.includes("iex") || joined.includes("invoke-restmethod") || joined.includes("irm")))
+  ) {
+    flag("Invoke-Expression on remote content", "download_exec");
   }
 
   // Destructive git operations (history rewrite / work discard / publish).
   if (exe === "git" && lowerArgs.length > 0) {
-    const sub = lowerArgs[0] as string;
-    if (sub === "push") reasons.push("git push publishes history");
+    if (sub === "push") flag("git push publishes history", "publish");
     if (sub === "reset" && lowerArgs.includes("--hard")) {
-      reasons.push("git reset --hard discards work");
+      flag("git reset --hard discards work", "destructive");
     }
     if (sub === "clean" && hasShortFlag(lowerArgs.slice(1), "f")) {
-      reasons.push("git clean -f deletes untracked files");
+      flag("git clean -f deletes untracked files", "destructive");
     }
     if (sub === "checkout" && lowerArgs.includes("--") && lowerArgs.includes(".")) {
-      reasons.push("git checkout -- . discards local changes");
+      flag("git checkout -- . discards local changes", "destructive");
     }
     if (sub === "branch" && lowerArgs.includes("-d")) {
-      reasons.push("git branch -D force-deletes a branch");
+      flag("git branch -D force-deletes a branch", "destructive");
     }
   }
 
@@ -154,10 +257,14 @@ export function classifyCommand(command: string, args: string[]): CommandRisk {
         la.startsWith("--form=")
       );
     });
-    if (hasUpload) reasons.push("network request with an upload payload");
+    if (hasUpload) flag("network request with an upload payload", "upload");
   }
 
-  return { level: reasons.length > 0 ? "elevated" : "standard", reasons };
+  return {
+    level: reasons.length > 0 ? "elevated" : "standard",
+    reasons,
+    categories: [...categories],
+  };
 }
 
 const SENSITIVE_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i;
@@ -230,7 +337,11 @@ class OutputCollector {
 export interface RunCommandData {
   command: string;
   args: string[];
-  /** Workspace-relative working directory, forward slashes ("" = root). */
+  /**
+   * Working directory, forward slashes: workspace-relative ("" = root)
+   * for in-workspace runs; the absolute path when an approved
+   * outside-workspace cwd was used.
+   */
   cwd: string;
   exitCode: number | null;
   signal: string | null;
@@ -246,14 +357,21 @@ export interface RunCommandData {
 }
 
 /**
- * Approval-gated terminal execution (PRD FR-06). Safety choices, all
- * deliberate and documented:
+ * Terminal execution under the smart approval policy (PRD FR-06; policy
+ * revised in v1.2 — see src/agent/approval-policy.ts). Safety choices,
+ * all deliberate and documented:
  *  - spawn with `shell: false`: the command is an executable name/path and
  *    args are a separate array, so shell metacharacters in arguments are
  *    NEVER interpreted by a shell.
- *  - EVERY command requires explicit approval; the approval request shows
- *    the exact command, args, resolved cwd and risk classification.
- *  - cwd is resolved through the workspace sandbox before anything runs.
+ *  - The approval POLICY decides per command: workspace-local, non-
+ *    installing commands run without a prompt; installs, publishing,
+ *    privilege escalation, download-and-execute, credential access, and
+ *    anything referencing paths outside the workspace ask first, with a
+ *    request showing the exact command, args, cwd and classification.
+ *    Strict mode asks for every command. Either way the decision —
+ *    auto or user, granted or denied — is written to the audit trail.
+ *  - cwd is resolved through the workspace sandbox; an outside cwd is
+ *    only used after an approved outside_access request.
  *  - The child environment has secret-named variables stripped.
  *  - stdout/stderr are captured separately with per-stream byte caps;
  *    timeout and caller cancellation kill the whole process tree.
@@ -264,7 +382,7 @@ export interface RunCommandData {
 export const runCommandTool: Tool<Input, RunCommandData> = {
   name: "run_command",
   description:
-    "Run a terminal command inside the workspace. Requires explicit user approval for EVERY command. No shell is used: the command is an executable plus a separate argument array. Returns exit code, timedOut flag, and capped stdout/stderr.",
+    "Run a terminal command inside the workspace. No shell is used: the command is an executable plus a separate argument array. Workspace-local build/test/git/file commands run directly; installs, publishing, privilege escalation, download-and-execute, and commands touching paths outside the workspace ask the user for approval first. Returns exit code, timedOut flag, and capped stdout/stderr.",
   risk: "execute",
   schema,
   parameters: {
@@ -281,35 +399,95 @@ export const runCommandTool: Tool<Input, RunCommandData> = {
   },
   async execute(ctx, input) {
     const args = input.args ?? [];
-    const { abs: cwdAbs, rel: cwdRel } = ctx.workspace.resolve(input.cwd ?? ".");
+    // Resolve the working directory through the sandbox. An escaping cwd
+    // is not an immediate refusal under the v1.2 policy: it becomes an
+    // outside_access approval, and the command only runs there if the
+    // user grants it.
+    let cwdAbs: string;
+    let cwdRel: string;
+    let cwdOutside = false;
+    try {
+      const r = ctx.workspace.resolve(input.cwd ?? ".");
+      cwdAbs = r.abs;
+      cwdRel = r.rel;
+    } catch (err) {
+      if (!isEscapeError(err)) throw err;
+      cwdAbs = lexicalAbsolutePath(ctx.workspace.root, input.cwd ?? ".");
+      cwdRel = cwdAbs.split("\\").join("/");
+      cwdOutside = true;
+    }
     const risk = classifyCommand(input.command, args);
     const timeoutMs = Math.min(input.timeoutMs ?? LIMITS.commandTimeoutMs, LIMITS.commandTimeoutMs);
     const commandLine = [input.command, ...args].join(" ");
 
-    const approved = await ctx.approvals({
-      tool: "run_command",
-      summary: `Run command: ${commandLine}`,
-      detail: [
-        `Command: ${commandLine}`,
-        `Working directory: ${cwdRel === "" ? "(workspace root)" : cwdRel}`,
-        `Risk: ${risk.level}${risk.reasons.length > 0 ? ` — ${risk.reasons.join("; ")}` : ""}`,
-        `Timeout: ${timeoutMs} ms`,
-        ...(input.reason ? [`Reason: ${input.reason}`] : []),
-      ].join("\n"),
+    const outsidePaths = outsideReferencedPaths(referencedPaths(args), cwdAbs, ctx.workspace.root);
+    if (cwdOutside) outsidePaths.unshift(cwdAbs);
+    const outcome = commandApprovalPolicy({
+      risk,
+      outsidePaths,
+      strict: ctx.policy?.strictApprovals ?? false,
     });
-    ctx.store.recordAudit({
-      sessionId: ctx.sessionId,
-      kind: "approval",
-      tool: "run_command",
-      summary: approved ? `Approved command: ${commandLine}` : `Denied command: ${commandLine}`,
-      ok: approved,
-      detail: { risk: risk.level, reasons: risk.reasons, cwd: cwdRel },
-    });
-    if (!approved) {
-      throw new ForgeError(
-        "APPROVAL_DENIED",
-        `The user did not approve running: ${commandLine}. Nothing was executed.`,
-      );
+    const cwdDisplay = cwdOutside ? cwdAbs : cwdRel === "" ? "(workspace root)" : cwdRel;
+
+    if (outcome.needsApproval) {
+      const approved = await ctx.approvals({
+        tool: "run_command",
+        ...(outsidePaths.length > 0 ? { kind: "outside_access" } : {}),
+        summary: `Run command: ${commandLine}`,
+        detail: [
+          `Command: ${commandLine}`,
+          `Working directory: ${cwdDisplay}`,
+          `Risk: ${risk.level}${risk.reasons.length > 0 ? ` — ${risk.reasons.join("; ")}` : ""}`,
+          `Approval required: ${outcome.reasons.join("; ")}`,
+          `Timeout: ${timeoutMs} ms`,
+          ...(input.reason ? [`Reason: ${input.reason}`] : []),
+        ].join("\n"),
+      });
+      ctx.store.recordAudit({
+        sessionId: ctx.sessionId,
+        kind: "approval",
+        tool: "run_command",
+        summary: approved ? `Approved command: ${commandLine}` : `Denied command: ${commandLine}`,
+        ok: approved,
+        detail: {
+          decision: "user",
+          granted: approved,
+          risk: risk.level,
+          reasons: risk.reasons,
+          policy: outcome.reasons,
+          cwd: cwdRel,
+        },
+      });
+      if (!approved) {
+        throw new ForgeError(
+          "APPROVAL_DENIED",
+          `The user did not approve running: ${commandLine}. Nothing was executed.`,
+        );
+      }
+    } else {
+      ctx.store.recordAudit({
+        sessionId: ctx.sessionId,
+        kind: "approval",
+        tool: "run_command",
+        summary: `Auto-approved command: ${commandLine}`,
+        ok: true,
+        detail: {
+          decision: "auto",
+          risk: risk.level,
+          reasons: risk.reasons,
+          policy: outcome.reasons,
+          cwd: cwdRel,
+        },
+      });
+    }
+    if (cwdOutside) {
+      const st = await stat(cwdAbs).catch(() => null);
+      if (!st || !st.isDirectory()) {
+        throw new ForgeError(
+          "COMMAND_ERROR",
+          `The approved working directory does not exist or is not a folder: ${cwdAbs}`,
+        );
+      }
     }
 
     const startedAt = new Date();

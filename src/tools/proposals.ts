@@ -2,8 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 
 export interface EditProposal {
   id: string;
-  /** Workspace-relative path. */
+  /**
+   * Display path: workspace-relative for in-workspace edits; the
+   * absolute path for an outside-workspace edit granted through an
+   * outside_access approval at propose time (v1.2).
+   */
   path: string;
+  /**
+   * Absolute target path, set ONLY for outside-workspace proposals.
+   * apply_file_edit writes here instead of resolving `path` against the
+   * workspace. The grant that allowed creating this proposal is the
+   * approval of record; see src/agent/approval-policy.ts.
+   */
+  absPath?: string;
   isNewFile: boolean;
   /** SHA-256 of the file content the proposal was made against ("" for new files). */
   beforeHash: string;

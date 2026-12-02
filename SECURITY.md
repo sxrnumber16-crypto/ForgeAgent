@@ -1,7 +1,9 @@
 # ForgeAgent — Security
 
 Threat model, permission rules, and honest limitations for the
-Milestone 1–5 build (v1.0.0). Product-level requirements: PRD §11.
+Milestone 1–5 build (v1.0.0), updated for the v1.2 smart approval
+policy (owner-directed, 2026-12-02 — see the addendum in
+`ACCEPTANCE.md`). Product-level requirements: PRD §11.
 Implementation plan: `IMPLEMENTATION_PLAN.md` §5.
 
 ## Threat model
@@ -17,19 +19,35 @@ behave.
 
 - **Workspace sandbox (logical, code-enforced).** Workspace root is
   canonicalised with `realpath` at open. Every tool path is resolved and its
-  canonical target must remain inside the root. `../` traversal, absolute
-  paths outside the root, and symlink escapes are rejected with typed errors
-  (`PATH_ESCAPE`, `SYMLINK_ESCAPE`) and covered by adversarial tests.
-- **Secret exclusion by default.** `.env*`, `*.key`, `*.pem`, `*.p12`,
+  canonical target must remain inside the root for unapproved access.
+  Since v1.2, a path that resolves outside the root (`../` traversal, an
+  absolute outside path, a symlink in the middle of a path) is not simply
+  rejected: it raises an **outside-access approval** naming the resolved
+  REAL target path, the access kind (read/write), and the requesting
+  tool. Approval covers that single call; denial returns
+  `APPROVAL_DENIED` and nothing is read or written. Covered by
+  adversarial tests, including the mid-path symlink case, where the
+  approval must show the real target — never the in-workspace alias.
+- **Secret exclusion — absolute.** `.env*`, `*.key`, `*.pem`, `*.p12`,
   `id_rsa*`, `id_ed25519*`, `credentials*`, `*.secret` are excluded from
   listing, reading, and search — so they cannot reach model context through
-  any M2 tool. There is no override flag in M2 (conservative default).
+  any tool. This refusal applies **everywhere**, inside or outside the
+  workspace, and **no approval can override it** (v1.2 outside-access
+  approvals check the secret patterns — on both the name as given and
+  the resolved real target — before any prompt is shown). There is no
+  override flag.
 - **Generated-directory exclusion.** `.git`, `node_modules`, `build`,
   `.gradle`, `dist`, `.next`, `out`, `vendor`, `.forgeagent` are not walked.
-- **Approval-gated writes.** `apply_file_edit` executes only after an
-  explicit approval decision via the `ApprovalHandler`. Denial leaves the
-  target file byte-identical (tested). The CLI shows the exact unified diff
-  before asking. There is no auto-approve configuration in M2.
+- **Approval policy for writes (v1.2 smart policy).** Inside the open
+  workspace, `apply_file_edit` applies directly: the unified diff is
+  still computed first (and shown in Review), the decision is audited as
+  `decision: "auto"`, and stale-edit protection still applies. Writes
+  outside the workspace ask via the outside-access approval at propose
+  time. **Strict mode** (setting `safety.strictApprovals`, off by
+  default) restores the pre-v1.2 rule that every edit asks; under
+  Strict mode a denial leaves the target file byte-identical (tested).
+  The CLI `edit` command always asks (its own y/N confirmation),
+  whatever the policy setting.
 - **Stale-edit protection.** A proposal captures the SHA-256 of the file it
   was made against; if the file changed since, `apply_file_edit` refuses
   (`STALE_PROPOSAL`) instead of overwriting user work.
@@ -50,13 +68,20 @@ behave.
 - **Auditability.** Every tool call, approval, and denial writes an
   `audit_events` row (tool, ok/failed, bounded secret-free summary).
 
-## Command execution (implemented in Milestone 3, PRD FR-06)
+## Command execution (implemented in Milestone 3, PRD FR-06; policy updated in v1.2)
 
-- **Approval for every command.** `run_command` never executes without an
-  explicit approval decision. The approval request shows the exact command
-  and arguments, the resolved working directory, and the risk
+- **Smart approval policy for commands.** Whether `run_command` asks is
+  decided by `src/agent/approval-policy.ts` from the risk classification
+  plus the paths the command references. Workspace-local, non-installing
+  commands (build/test/lint/format, read-only and local-write git, local
+  file operations, dev servers) run without a prompt, and the automatic
+  decision is audited. Commands in the always-ask categories below, and
+  any command referencing a path outside the workspace, require an
+  explicit approval decision; the request shows the exact command and
+  arguments, the resolved working directory, and the risk
   classification. Denial is a typed `APPROVAL_DENIED` and spawns nothing
-  (tested: a denied command's side-effect file never appears).
+  (tested in Strict mode and for install commands: a denied command's
+  side-effect file never appears). Strict mode makes every command ask.
 - **No shell.** Commands spawn with `shell: false`; the command is an
   executable plus an argument array. Shell metacharacters, pipes, and
   redirection in arguments are inert data, never interpreted.
@@ -69,15 +94,29 @@ behave.
   `set` environment dumps), destructive git operations (`push`,
   `reset --hard`, `clean -f`, `checkout -- .`, `branch -D`), and network
   uploads (`curl`/`wget` with `-d`/`--data*`/`-T`/`--upload-file`/`-F`/
-  `--form`). Elevated is **surfaced, not blocked and never auto-approved**:
-  the human sees it in the prompt and in the audit record and decides.
-  Plain downloads and package installs (`npm install`) are standard.
-- **Sandboxed cwd.** The working directory is resolved through the same
-  canonical-path sandbox as file tools; an outside path is `PATH_ESCAPE`
-  and nothing runs. (Commands themselves, once approved, run with the
-  user's own OS privileges — the sandbox constrains ForgeAgent's file
-  tools and the command's starting directory, not what an approved
-  command's code chooses to do. Review approvals accordingly.)
+  `--form`). Since v1.2 the classifier also assigns machine-readable
+  **categories**: `install` (npm/pnpm/yarn/bun install|add, pip install,
+  gem/bundle install, cargo add|install, go get|install, OS package
+  managers, global installs), `publish` (git push, package publish,
+  docker push, deploy tools), `download_exec` (`curl | sh`,
+  Invoke-Expression on remote content, a shell handed a URL), plus
+  `privilege`, `credential`, `disk`, `shutdown`, and `upload`. The
+  categories **install, publish, privilege, download_exec, credential,
+  disk, shutdown, upload always require approval**; `deletion` and
+  `destructive` require approval only when the command reaches outside
+  the workspace (in-workspace deletes are explicitly allowed by the
+  owner). Plain downloads (no upload payload, nothing executed) are
+  standard and run under the smart policy.
+- **Working directory.** The working directory is resolved through the
+  same canonical-path sandbox as file tools; an outside cwd makes the
+  command ask (the resolved absolute directory is shown), and denial
+  runs nothing. (Commands themselves, once approved — or auto-approved
+  as workspace-local — run with the user's own OS privileges: the
+  sandbox constrains ForgeAgent's file tools and the command's starting
+  directory, not what a command's code chooses to do. A workspace-local
+  build script can still do anything the user could; the policy gates
+  the categories above, not arbitrary code the user already keeps in
+  their workspace. Review accordingly.)
 - **Environment stripping.** Children receive `process.env` minus every
   variable matching `/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i`, so
   `FORGEAGENT_API_KEY` and similar values never reach a command or its
@@ -245,9 +284,12 @@ remain**, both reviewed and decided:
 
 - OS credential-store storage for API keys — deferred (plan §10); keys are
   environment-only in M1–M3, and session-memory-only in the M4 desktop app.
-- Approving a _specific external path_ (PRD escape hatch) — not implemented;
-  outside-workspace access is simply denied in M2.
 - Full `.gitignore` parsing — M2 uses the fixed exclusion list above.
+
+Implemented since: approving a _specific external path_ (the PRD escape
+hatch) arrived in v1.2 as the outside-access approval described above —
+per-call, exact-path, read/write-specific, and never applicable to
+secret files.
 
 ## Residual risks and limitations (honest list)
 
@@ -269,13 +311,22 @@ remain**, both reviewed and decided:
   dated verification status — trust it over this summary.
 - Prompt injection cannot be "solved"; the mitigation is structural: injected
   text can only ever _request_ tool calls that still pass schema, policy,
-  sandbox, and — for writes — human approval.
+  and sandbox. Under the v1.2 policy, in-workspace writes and
+  workspace-local commands no longer wait for a human click — the human
+  gate now stands exactly where the blast radius leaves the workspace
+  or the machine: installs, publishing, privilege escalation,
+  downloaded-code execution, credential/disk/shutdown operations, and
+  every access outside the workspace. Strict mode restores the
+  click-for-everything behaviour.
 
 ## Safe-use guidance
 
 - Open only workspaces you intend the agent to see; everything readable in
   the workspace should be considered model-visible.
-- Review every diff before approving. Deny anything you do not recognise.
+- Review diffs in the Review panel (in-workspace edits apply directly
+  under the smart policy). If you want to approve every edit and command
+  yourself, turn on Strict mode in Settings → Safety. Deny anything you
+  do not recognise.
 - Prefer a local model endpoint. If you configure a remote endpoint,
   understand that workspace content you let tools read will be sent to it.
 - Keep the audit DB (`~/.forgeagent/forgeagent.sqlite`) private; it contains

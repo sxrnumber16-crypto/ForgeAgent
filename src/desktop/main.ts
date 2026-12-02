@@ -53,15 +53,21 @@ function registerIpc(c: DesktopCore): void {
     return c.openWorkspace({ path: picked });
   });
   handle(IPC.workspaceOpen, (p) => c.openWorkspace(p));
+  handle(IPC.workspaceOpenPath, (p) => c.openWorkspacePath(p));
+  handle(IPC.workspaceRecents, () => c.listRecents());
   handle(IPC.workspaceInfo, () => c.workspaceInfo());
   handle(IPC.filesList, (p) => c.listFiles(p));
   handle(IPC.filesRead, (p) => c.readFile(p));
   handle(IPC.gitStatus, () => c.gitStatus());
-  handle(IPC.gitDiff, () => c.gitDiff());
+  handle(IPC.gitDiff, (p) => c.gitDiff(p));
   handle(IPC.agentRun, (p) => c.runAgent(p));
   handle(IPC.agentCancel, (p) => c.cancelAgent(p));
   handle(IPC.approvalRespond, (p) => c.respondApproval(p));
   handle(IPC.providerTest, () => c.testProvider());
+  handle(IPC.providerListModels, () => c.listModels());
+  handle(IPC.providerScanProfile, (p) => c.scanProfile(p));
+  handle(IPC.skillsList, () => c.listSkills());
+  handle(IPC.appInfo, () => c.appInfo());
   handle(IPC.settingsGet, () => c.getSettings());
   handle(IPC.settingsSet, (p) => c.setSettings(p));
   handle(IPC.providerSetSessionApiKey, (p) => c.setSessionApiKey(p));
@@ -142,7 +148,18 @@ app
   .then(() => {
     const config = loadConfig();
     store = new ForgeStore(config.dbPath);
-    core = new DesktopCore({ store, baseConfig: config });
+    // Bundled skills (v1.2): electron-builder copies the repo's skills/
+    // folder into the packaged app via extraResources; in dev the same
+    // folder sits at the app path root.
+    const skillsDir = app.isPackaged
+      ? join(process.resourcesPath, "skills")
+      : join(app.getAppPath(), "skills");
+    core = new DesktopCore({
+      store,
+      baseConfig: config,
+      appInfo: { version: app.getVersion(), platform: process.platform },
+      skillsDir,
+    });
     registerIpc(core);
     installCsp();
     createWindow();

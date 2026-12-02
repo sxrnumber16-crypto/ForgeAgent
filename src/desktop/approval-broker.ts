@@ -47,6 +47,7 @@ export class ApprovalBroker {
         tool: req.tool,
         summary: req.summary,
         ...(req.detail !== undefined ? { detail: req.detail } : {}),
+        ...(req.kind !== undefined ? { kind: req.kind } : {}),
       };
       try {
         emit(push);

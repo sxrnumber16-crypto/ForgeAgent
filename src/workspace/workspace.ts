@@ -242,4 +242,78 @@ export class Workspace {
   relative(abs: string): string {
     return relative(this.root, abs).split(sep).join("/");
   }
+
+  /**
+   * Reads a file at an ALREADY-APPROVED absolute path outside the
+   * workspace (v1.2 outside-access flow). The caller (a file tool) must
+   * have obtained the user's outside_access approval before calling
+   * this. The secret-file refusal is re-checked here by basename as
+   * defence in depth: it holds even for approved outside paths.
+   */
+  async readFileAt(abs: string, maxBytes: number = LIMITS.maxReadBytes): Promise<ReadResult> {
+    if (isSecretPath(abs)) {
+      throw new ForgeError(
+        "SECRET_FILE",
+        `Refusing to read "${abs}": it matches the secret-file exclusions. Secret files are refused everywhere; approval cannot override this.`,
+      );
+    }
+    const st = await stat(abs).catch(() => null);
+    if (!st) throw new ForgeError("NOT_FOUND", `File not found: ${abs}`);
+    if (!st.isFile()) throw new ForgeError("NOT_A_FILE", `Path is not a file: ${abs}`);
+    const buf = await readFile(abs);
+    if (buf.includes(0)) {
+      throw new ForgeError("BINARY_FILE", `Refusing to read binary file as text: ${abs}`);
+    }
+    const truncated = buf.length > maxBytes;
+    const slice = truncated ? buf.subarray(0, maxBytes) : buf;
+    return {
+      path: abs.split(sep).join("/"),
+      content: slice.toString("utf8"),
+      bytes: buf.length,
+      truncated,
+    };
+  }
+
+  /**
+   * Recursively lists an ALREADY-APPROVED absolute directory outside the
+   * workspace (v1.2 outside-access flow), with the same listing hygiene
+   * as the in-workspace lister: secret files are never listed, excluded
+   * directory names are not walked, symlinks are not followed, and the
+   * entry cap applies. Entry paths are absolute (forward slashes).
+   */
+  async listFilesAt(
+    absDir: string,
+    maxEntries: number = LIMITS.maxListEntries,
+  ): Promise<{ entries: FileEntry[]; truncated: boolean }> {
+    const st = await stat(absDir).catch(() => null);
+    if (!st) throw new ForgeError("NOT_FOUND", `Path not found: ${absDir}`);
+    if (!st.isDirectory()) {
+      throw new ForgeError("NOT_A_FILE", `Path is not a folder: ${absDir}`);
+    }
+    const entries: FileEntry[] = [];
+    let truncated = false;
+    const walk = async (dirAbs: string): Promise<void> => {
+      const items = await readdir(dirAbs, { withFileTypes: true });
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      for (const item of items) {
+        if (entries.length >= maxEntries) {
+          truncated = true;
+          return;
+        }
+        const childAbs = join(dirAbs, item.name);
+        const childPath = childAbs.split(sep).join("/");
+        if (item.isDirectory()) {
+          if (isExcludedDir(item.name)) continue;
+          entries.push({ path: childPath, type: "dir" });
+          await walk(childAbs);
+        } else if (item.isFile()) {
+          if (isSecretPath(childPath)) continue; // secrets are not even listed
+          const s = await stat(childAbs).catch(() => null);
+          entries.push({ path: childPath, type: "file", ...(s ? { size: s.size } : {}) });
+        }
+      }
+    };
+    await walk(absDir);
+    return { entries, truncated };
+  }
 }

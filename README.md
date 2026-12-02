@@ -1,12 +1,17 @@
 # ForgeAgent
 
 A local-first AI coding agent: it opens a workspace you choose, reads and
-searches the project, proposes file edits as diffs, and applies them only
-after your explicit approval. Local AI models (OpenAI-compatible endpoints
+searches the project, proposes file edits as diffs, and applies them
+under a smart approval policy — normal in-workspace work flows directly,
+while installs, publishing, and anything outside the workspace ask for
+your explicit approval first. Local AI models (OpenAI-compatible endpoints
 such as LM Studio or Ollama) are the default — your code is never silently
 sent to a cloud provider.
 
-**Status: v1.0.0.** All five milestones implemented and tested:
+**Status: v1.2.0** (v1.1.0 + provider model auto-scan with per-model
+enable/disable, in-session model switching with a reasoning-effort
+control, the smart approval policy with a Strict mode escape hatch, and
+10 built-in development skills). All five milestones implemented and tested:
 Foundation, CLI vertical slice, command runner + checkpoints + repair
 loop, the Electron + React desktop app, and Milestone 5 (adversarial
 security hardening, dependency review, Windows packaging, PRD
@@ -93,9 +98,10 @@ node dist/cli/main.js edit ./my-project notes.md --content-file ./draft.md
 node dist/cli/main.js edit ./my-project src/config.ts --replace "a" --with "b" --yes
 
 # Run the project's checks (detects package.json test/build/typecheck
-# scripts, pytest, or cargo test). Each command asks for approval first
-# (or pass --yes); prints every exit code and a final PASS/FAIL, and the
-# CLI itself exits 0 only when everything passed.
+# scripts, pytest, or cargo test). Each command goes through the smart
+# approval policy below (workspace-local checks run directly; anything
+# that asks can be approved with --yes); prints every exit code and a
+# final PASS/FAIL, and the CLI itself exits 0 only when everything passed.
 node dist/cli/main.js check ./my-project
 node dist/cli/main.js check ./my-project --yes
 
@@ -150,15 +156,37 @@ Notes:
 
 ## Commands, approval, and checkpoints
 
-Approval rules (PRD FR-06/FR-07):
+Approval rules — the **smart approval policy** (v1.2, owner-directed;
+v1.0–v1.1 asked before every edit and command — see the addendum in
+`ACCEPTANCE.md`):
 
-- **Every terminal command requires explicit approval** — there is no
-  allowlist or auto-approve in the MVP. The prompt shows the exact command
-  and arguments, the working directory, and a risk flag: destructive
-  commands (recursive deletion, disk/format tools, privilege escalation,
-  shutdown, credential access, destructive git operations, network
-  uploads) are labelled **elevated**. Elevated commands are not blocked —
-  you decide — but they are never approved silently either.
+- **Inside the open workspace, normal work needs no approval.** File
+  edits apply directly (the diff is still computed first, shown in
+  Review, and the decision is audited), and ordinary commands — build,
+  test, lint, typecheck, format, `git status/diff/log/add/commit/branch`,
+  local file operations, dev servers, and deletions whose targets are
+  inside the workspace — run immediately.
+- **Approval is still required** for: package installs/adds (including
+  global installs), privilege escalation, download-and-execute patterns
+  (`curl | sh`, `Invoke-Expression` on remote content), publishing and
+  deploys (`git push`, package publish, deploy tools — anything that
+  leaves the machine), network uploads, disk/format tools,
+  shutdown/reboot, credential access and environment dumps, commands
+  that reference paths outside the workspace, and checkpoints.
+- **Any file access outside the workspace asks first**, with the exact
+  absolute path and whether it is a read or a write; approving covers
+  that single access only. **Secret files** (`.env`, `*.key`, `*.pem`,
+  `id_rsa*`, `credentials*`) are refused outright everywhere — no
+  approval can override that.
+- **Strict mode** (Settings → Safety, off by default) restores the
+  pre-v1.2 behaviour: every edit and every command asks.
+- Every policy decision — auto-approved, user-approved, or rejected —
+  is written to the audit trail.
+- When approval IS required, the prompt shows the exact command and
+  arguments, the working directory, and the risk classification:
+  commands the classifier flags (recursive deletion, disk/format tools,
+  privilege escalation, shutdown, credential access, destructive git
+  operations, network uploads, installs) are labelled **elevated**.
 - Commands run **without a shell**: the executable and its arguments are
   passed separately, so shell syntax (`|`, `>`, `;`, `$(…)`) in an
   argument does nothing. Commands that need a shell must name it
@@ -167,6 +195,16 @@ Approval rules (PRD FR-06/FR-07):
 - Commands run inside the workspace with secret-named environment
   variables (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`)
   stripped, a 120 s default timeout, and capped output.
+
+## Built-in skills
+
+ForgeAgent ships 10 concise skills for app and web development in the
+top-level `skills/` folder (architecture, React, REST APIs, responsive
+CSS, Android/Kotlin/Compose, debugging, testing, git workflow, code
+review, performance). The agent's system prompt lists the enabled
+skills by name and description; when a task matches one, the agent
+loads its full instructions with the `load_skill` tool. Manage them in
+Settings → Skills — a disabled skill is hidden from the model entirely.
 
 Restoring a git checkpoint (checkpoints never move your branch or index;
 restoring is always a command _you_ run explicitly):
@@ -224,18 +262,21 @@ What each part of the window does:
 - **Workspace sidebar (left):** Open folder… (native dialog), a lazy file
   tree that only ever shows what the sandboxed core listing returns
   (secret files and excluded folders never appear), git change
-  indicators, a Refresh button, and a Create checkpoint button (which
-  asks for approval like everything else). Clicking a file opens a
+  indicators, a Refresh button, and a Create checkpoint button
+  (checkpoints always ask for approval). Clicking a file opens a
   read-only preview.
 - **Conversation (centre):** describe a task and Send (Enter sends,
   Shift+Enter adds a line). Agent messages, the final answer, and the
   run's checks summary (passed/failed with the real last exit code)
   appear here, plus a Stop button while a run is active.
-- **Approval cards:** whenever the core needs a decision — a file edit, a
-  command, a checkpoint — a card appears with the exact details: the
-  unified diff for edits, the exact command + working directory + risk
-  level for commands. Approve/Reject are explicit clicks; there is no
-  other way to approve, and closing the window denies everything pending.
+- **Approval cards:** whenever the smart approval policy needs a
+  decision — an install or publish command, access outside the
+  workspace, a checkpoint, or anything at all in Strict mode — a card
+  appears with the exact details: the unified diff for edits, the exact
+  command + working directory + risk level for commands, the absolute
+  path + read/write for outside access. Approve/Reject are explicit
+  clicks; there is no other way to approve, and closing the window
+  denies everything pending.
 - **Activity tab:** the live event stream of the current run (tool calls,
   command results with exit codes and output excerpts, approval
   decisions) and the stored audit trail from SQLite, refreshable.
@@ -245,8 +286,11 @@ What each part of the window does:
   keeps session metadata and audit events, not transcripts — the detail
   view shows exactly what is stored) and a Clear history button behind an
   explicit confirm.
-- **Settings tab:** model settings (endpoint URL, model, Test connection
-  showing the real result and the LOCAL/REMOTE label), the API key field,
+- **Settings (full screen):** provider profiles whose models are scanned
+  automatically when a provider is added (per-model enable switches and
+  Rescan under Providers; models grouped by provider under Models), a
+  Skills page for the bundled skills, the Safety page with the Strict
+  mode toggle, the API key field,
   and the safety rules the core enforces, shown read-only because they
   are core behaviour, not UI preferences. The theme (dark/light) is
   switched in the window header and persisted.
@@ -278,12 +322,15 @@ The full troubleshooting table lives in `SETUP.md`. The short version:
 - **`test-connection` fails with a connection error** — the model server is
   not running or the URL/port is wrong. Start LM Studio's server or
   `ollama serve`, and check `FORGEAGENT_PROVIDER_URL`.
-- **`PATH_ESCAPE` / `SYMLINK_ESCAPE` errors** — the file you named resolves
-  outside the workspace (directly or through a symlink). This is the sandbox
-  working as intended; ForgeAgent has no outside-workspace override yet.
+- **`APPROVAL_DENIED` for an outside path** — the file you named resolves
+  outside the workspace (directly or through a symlink), the
+  outside-access approval was refused (or no UI was attached to approve
+  it). Approve the access when asked, or copy the file into the
+  workspace.
 - **`SECRET_FILE` errors** — the file matches the secret-exclusion patterns
-  (`.env`, keys, credentials). ForgeAgent will not read it, by design.
+  (`.env`, keys, credentials). ForgeAgent will not read it, by design, and
+  no approval can override this.
 - **`STALE_PROPOSAL` on apply** — the file changed after the diff was
-  proposed. Re-run the edit so a fresh diff is shown and approved.
+  proposed. Re-propose the edit so a fresh diff is computed.
 - **ExperimentalWarning: SQLite** — expected on Node 24; `node:sqlite` is
   built in but still flagged experimental. It does not affect behaviour.

@@ -1,4 +1,5 @@
 import type { IpcAuditEvent } from "../shared/ipc-types";
+import { IconClock, IconShield, IconTerminal, IconWrench, IconZap, IconInfo } from "./icons";
 
 export interface ActivityItem {
   id: number;
@@ -6,6 +7,19 @@ export interface ActivityItem {
   title: string;
   detail?: string;
   ok?: boolean;
+}
+
+function kindIcon(kind: ActivityItem["kind"]) {
+  switch (kind) {
+    case "tool_call":
+      return <IconWrench size={14} />;
+    case "tool_result":
+      return <IconTerminal size={14} />;
+    case "approval":
+      return <IconShield size={14} />;
+    default:
+      return <IconInfo size={14} />;
+  }
 }
 
 /**
@@ -27,19 +41,26 @@ export function ActivityPanel({
       <h2 className="section-title">Current run</h2>
       {activity.length === 0 ? (
         <div className="empty">
+          <span className="empty-icon">
+            <IconZap size={26} />
+          </span>
           No activity yet. Tool calls, commands, and approvals for a run will appear here as they
           happen.
         </div>
       ) : (
         activity.map((item) => (
           <div key={item.id} className="activity-item">
-            <div>
+            <div className="activity-head">
+              <span className="kind-icon">{kindIcon(item.kind)}</span>
+              {item.ok === undefined ? null : (
+                <span className={`status-dot ${item.ok ? "ok" : "fail"}`} />
+              )}
+              <span className="title">{item.title}</span>
               {item.ok === undefined ? null : item.ok ? (
                 <span className="badge ok">ok</span>
               ) : (
                 <span className="badge err">failed</span>
-              )}{" "}
-              {item.title}
+              )}
             </div>
             {item.detail ? <pre>{item.detail}</pre> : null}
           </div>
@@ -55,17 +76,23 @@ export function ActivityPanel({
         </button>
       </div>
       {audit.length === 0 ? (
-        <div className="empty">No audit events stored yet.</div>
+        <div className="empty">
+          <span className="empty-icon">
+            <IconClock size={26} />
+          </span>
+          No audit events stored yet.
+        </div>
       ) : (
         audit.map((ev) => (
           <div key={ev.id} className="audit-item">
-            <div>
+            <div className="summary-row">
+              <span className={`status-dot ${ev.ok ? "ok" : "fail"}`} />
+              <span>{ev.summary}</span>
               {ev.ok ? (
                 <span className="badge ok">ok</span>
               ) : (
                 <span className="badge err">fail</span>
-              )}{" "}
-              {ev.summary}
+              )}
             </div>
             <div className="meta">
               {ev.ts} · {ev.kind}

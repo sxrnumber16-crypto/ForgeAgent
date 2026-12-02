@@ -170,6 +170,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
         function: { name: t.name, description: t.description, parameters: t.parameters },
       }));
     }
+    // Reasoning effort (v1.2): sent only when the user picked a level
+    // other than Auto. Servers/models that do not support it ignore the
+    // unknown field; nothing here retries or adapts when they reject it.
+    if (req.effort) {
+      payload["reasoning_effort"] = req.effort;
+    }
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 

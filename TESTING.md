@@ -8,16 +8,16 @@ is only ever listed as passed if it was run and passed.
 
 Gates (all local, this VM):
 
-| Check                               | Result                                                                                                                                            |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run format:check`              | PASS                                                                                                                                              |
-| `npm run typecheck`                 | PASS                                                                                                                                              |
-| `npm run typecheck:desktop`         | PASS                                                                                                                                              |
-| `npx vitest run`                    | **PASS — 15 test files, 97/97 tests** (75 pre-existing + 22 new)                                                                                  |
-| `npm run build`                     | PASS                                                                                                                                              |
-| `npm run build:desktop`             | PASS (`out/main`, `out/preload`, `out/renderer`)                                                                                                  |
-| `npm run dist:win` (local, Linux)   | **PARTIAL — final NSIS step FAILED, exact error below**                                                                                           |
-| CI release workflow (`release.yml`) | **PENDING CI** — runs on windows-latest when the parent pushes the `v1.0.0` tag / dispatches the workflow; not yet run at the time of this commit |
+| Check                               | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run format:check`              | PASS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `npm run typecheck`                 | PASS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `npm run typecheck:desktop`         | PASS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `npx vitest run`                    | **PASS — 15 test files, 97/97 tests** (75 pre-existing + 22 new)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `npm run build`                     | PASS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `npm run build:desktop`             | PASS (`out/main`, `out/preload`, `out/renderer`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `npm run dist:win` (local, Linux)   | **PARTIAL — final NSIS step FAILED, exact error below**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| CI release workflow (`release.yml`) | **PASS (verified 2026-12-02)** — Release run #3 on the `v1.0.0` tag succeeded on windows-latest; the GitHub Release `v1.0.0` carries `ForgeAgent Setup 1.0.0.exe` (117 MB). CI runs #9/#10 on the same commit also green (97/97 on Ubuntu + Windows). Two earlier release attempts failed and were fixed: a Windows CRLF conversion in the checkpoint-restore test (fixed by pinning `core.autocrlf=false` in the test repo) and electron-builder's implicit tag publishing (fixed with `--publish never`; publishing is the workflow's softprops step) |
 
 New coverage:
 
@@ -61,7 +61,9 @@ ENOENT`** — electron-builder needs Wine to finish an NSIS build on
 Linux, and Wine is not installed on this VM. The 190 KB
 `ForgeAgent Setup 1.0.0.exe` stub it left behind is **not** a valid
 installer and was deleted with the rest of `release/`. The authoritative
-installer build is the windows-latest release workflow (**PENDING CI**).
+installer build is the windows-latest release workflow (**verified
+2026-12-02**: Release `v1.0.0` published with `ForgeAgent Setup 1.0.0.exe`,
+117 MB).
 
 Still **NOT RUN** after Milestone 5 (unchanged, by environment):
 
@@ -70,7 +72,8 @@ Still **NOT RUN** after Milestone 5 (unchanged, by environment):
   criteria 2, 3, 7 stay NOT RUN in `ACCEPTANCE.md` for this reason.
 - Human visual QA of the desktop UI (no inspectable display).
 - Installing and running the packaged `.exe` on a real Windows machine
-  (depends on the PENDING CI release build, then on Salman's PC).
+  (the installer is published in Release `v1.0.0`; the install test itself
+  happens on Salman's PC).
 
 ## Commands
 

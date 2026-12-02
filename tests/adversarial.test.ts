@@ -3,7 +3,7 @@ import { readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { denyAllApprovals } from "../src/policy/policy.js";
+import { denyAllApprovals, type ApprovalRequest } from "../src/policy/policy.js";
 import { OpenAICompatibleProvider } from "../src/providers/openai-compatible.js";
 import { ForgeError } from "../src/shared/errors.js";
 import { LIMITS } from "../src/shared/limits.js";
@@ -44,9 +44,14 @@ function expectRejectedOrContained(root: string, p: string): void {
 
 describe("adversarial: path attacks", () => {
   it("rejects ../ chains and absolute outside paths at the tool layer", async () => {
+    // v1.2: outside paths are not hard-rejected with PATH_ESCAPE any
+    // more — they raise an outside-access approval. With approvals
+    // refused, every one of these is blocked with APPROVAL_DENIED and
+    // nothing is read or written (the grant path is covered in
+    // tests/outside-access.test.ts).
     const ws = await makeTempWorkspace({ "a.txt": "hello" });
     const outside = await makeTempWorkspace({ "outside.txt": "outside-data" });
-    const { ctx, store } = await makeContext(ws.root);
+    const { ctx, store } = await makeContext(ws.root, denyAllApprovals);
     try {
       for (const p of [
         "../outside.txt",
@@ -57,14 +62,15 @@ describe("adversarial: path attacks", () => {
       ]) {
         const r = await runTool(mustTool("read_file"), ctx, { path: p });
         expect(r.ok, p).toBe(false);
-        if (!r.ok) expect(r.error.code, p).toBe("PATH_ESCAPE");
+        if (!r.ok) expect(r.error.code, p).toBe("APPROVAL_DENIED");
       }
-      // propose_file_edit is bound by the same sandbox.
+      // propose_file_edit is bound by the same gate.
       const prop = await runTool(mustTool("propose_file_edit"), ctx, {
         path: "../evil.txt",
         newContent: "pwned",
       });
       expect(prop.ok).toBe(false);
+      if (!prop.ok) expect(prop.error.code).toBe("APPROVAL_DENIED");
     } finally {
       store.close();
       await ws.cleanup();
@@ -139,21 +145,33 @@ describe("adversarial: path attacks", () => {
     }
   });
 
-  it("blocks a symlink in the middle of a path pointing outside", async () => {
+  it("a mid-path symlink routes through outside-access showing the REAL target; list/search never walk it", async () => {
+    // v1.2: the read is not silently refused with SYMLINK_ESCAPE — it
+    // becomes an outside-access approval whose path is the resolved real
+    // target (never the in-workspace-looking alias). Granted here by a
+    // recording handler so the shown path can be asserted.
     const ws = await makeTempWorkspace({ "real/file.txt": "inside" });
     const outside = await makeTempWorkspace({ "secret.txt": "outside-data" });
-    const { ctx, store } = await makeContext(ws.root);
+    const seen: ApprovalRequest[] = [];
+    const recordingApprove = async (req: ApprovalRequest): Promise<boolean> => {
+      seen.push(req);
+      return true;
+    };
+    const { ctx, store } = await makeContext(ws.root, recordingApprove);
     try {
       await symlink(outside.root, join(ws.root, "midlink"));
       const read = await runTool(mustTool("read_file"), ctx, { path: "midlink/secret.txt" });
-      expect(read.ok).toBe(false);
-      if (!read.ok) expect(read.error.code).toBe("SYMLINK_ESCAPE");
-      const prop = await runTool(mustTool("propose_file_edit"), ctx, {
-        path: "midlink/new.txt",
-        newContent: "pwned",
-      });
-      expect(prop.ok).toBe(false);
-      if (!prop.ok) expect(prop.error.code).toBe("SYMLINK_ESCAPE");
+      expect(read.ok).toBe(true);
+      if (read.ok) expect((read.data as { content: string }).content).toBe("outside-data");
+      const outsideReq = seen.find((r) => r.kind === "outside_access");
+      expect(outsideReq).toBeDefined();
+      // The headline Path line is the resolved real target (…/secret.txt
+      // under the outside root), never the in-workspace alias
+      // "midlink/secret.txt" (the alias may appear on the secondary
+      // "Path as given" line, clearly labelled as an alias).
+      const pathLine = (outsideReq?.detail ?? "").split("\n")[0] ?? "";
+      expect(pathLine).toContain("secret.txt");
+      expect(pathLine).not.toContain("midlink");
       // The symlinked directory is never walked by list/search.
       const list = await runTool(mustTool("list_files"), ctx, {});
       expect(list.ok).toBe(true);
@@ -166,6 +184,28 @@ describe("adversarial: path attacks", () => {
       const search = await runTool(mustTool("search_files"), ctx, { query: "outside-data" });
       expect(search.ok).toBe(true);
       if (search.ok) expect((search.data as { matches: unknown[] }).matches).toHaveLength(0);
+    } finally {
+      store.close();
+      await ws.cleanup();
+      await outside.cleanup();
+    }
+  });
+
+  it("a mid-path symlink is blocked when the outside-access approval is refused", async () => {
+    const ws = await makeTempWorkspace({ "real/file.txt": "inside" });
+    const outside = await makeTempWorkspace({ "secret.txt": "outside-data" });
+    const { ctx, store } = await makeContext(ws.root, denyAllApprovals);
+    try {
+      await symlink(outside.root, join(ws.root, "midlink"));
+      const read = await runTool(mustTool("read_file"), ctx, { path: "midlink/secret.txt" });
+      expect(read.ok).toBe(false);
+      if (!read.ok) expect(read.error.code).toBe("APPROVAL_DENIED");
+      const prop = await runTool(mustTool("propose_file_edit"), ctx, {
+        path: "midlink/new.txt",
+        newContent: "pwned",
+      });
+      expect(prop.ok).toBe(false);
+      if (!prop.ok) expect(prop.error.code).toBe("APPROVAL_DENIED");
     } finally {
       store.close();
       await ws.cleanup();
@@ -297,7 +337,12 @@ describe("adversarial: approval bypass attempts", () => {
     const ws = await makeTempWorkspace({ "a.txt": original });
     // denyAllApprovals is the production default when no UI is attached
     // (see src/policy/policy.ts) — i.e. the "no handler wired" case.
-    const { ctx, store } = await makeContext(ws.root, denyAllApprovals);
+    // v1.2: Strict mode is on so edits and commands ask (and are refused)
+    // exactly as they did pre-v1.2; checkpoints ask in every mode. The
+    // zero-side-effects invariant is what this test guards.
+    const { ctx, store } = await makeContext(ws.root, denyAllApprovals, {
+      strictApprovals: true,
+    });
     try {
       await git(ws.root, ["init", "-q", "-b", "main"]);
       const proposal = await runTool(mustTool("propose_file_edit"), ctx, {

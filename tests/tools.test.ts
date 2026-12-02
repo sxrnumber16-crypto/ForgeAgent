@@ -33,13 +33,15 @@ describe("tool input validation", () => {
     }
   });
 
-  it("blocks a traversal attempt through the read_file tool", async () => {
+  it("a traversal attempt through read_file asks, and a refusal blocks it", async () => {
+    // v1.2: an outside path is no longer hard-rejected with PATH_ESCAPE —
+    // it raises an outside-access approval; a refusal blocks the read.
     const ws = await makeTempWorkspace({ "a.txt": "hi" });
-    const { ctx, store } = await makeContext(ws.root);
+    const { ctx, store } = await makeContext(ws.root, denyAllApprovals);
     try {
       const result = await runTool(mustTool("read_file"), ctx, { path: "../outside.txt" });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.code).toBe("PATH_ESCAPE");
+      if (!result.ok) expect(result.error.code).toBe("APPROVAL_DENIED");
     } finally {
       store.close();
       await ws.cleanup();
@@ -47,8 +49,8 @@ describe("tool input validation", () => {
   });
 });
 
-describe("propose → diff → approve → apply flow", () => {
-  it("applies an approved replace edit and the diff matches the change", async () => {
+describe("propose → diff → apply flow", () => {
+  it("applies a replace edit (auto-approved in-workspace) and the diff matches the change", async () => {
     const ws = await makeTempWorkspace({ "config.txt": "port: 3000\n" });
     const { ctx, store } = await makeContext(ws.root);
     try {
@@ -78,7 +80,7 @@ describe("propose → diff → approve → apply flow", () => {
     }
   });
 
-  it("creates a new file through an approved proposal", async () => {
+  it("creates a new file through a proposal", async () => {
     const ws = await makeTempWorkspace({});
     const { ctx, store } = await makeContext(ws.root);
     try {
@@ -100,9 +102,13 @@ describe("propose → diff → approve → apply flow", () => {
   });
 
   it("denied approval leaves the file byte-identical", async () => {
+    // v1.2: in-workspace edits apply without asking under the smart
+    // policy, so the denial path is exercised in Strict mode.
     const original = "do not touch me\n";
     const ws = await makeTempWorkspace({ "a.txt": original });
-    const { ctx, store } = await makeContext(ws.root, denyAllApprovals);
+    const { ctx, store } = await makeContext(ws.root, denyAllApprovals, {
+      strictApprovals: true,
+    });
     try {
       const proposal = await runTool(mustTool("propose_file_edit"), ctx, {
         path: "a.txt",

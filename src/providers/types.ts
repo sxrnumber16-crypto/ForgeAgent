@@ -26,9 +26,16 @@ export interface ToolDefinition {
   parameters: Record<string, unknown>;
 }
 
+/** Reasoning effort requested for a completion (v1.2). Maps to the
+ * OpenAI-compatible `reasoning_effort` request field. Optional end to
+ * end: when unset, the field is omitted from the request entirely —
+ * many local servers and models ignore it even when sent. */
+export type ReasoningEffort = "low" | "medium" | "high";
+
 export interface CompletionRequest {
   messages: ChatMessage[];
   tools?: ToolDefinition[];
+  effort?: ReasoningEffort;
 }
 
 export interface CompletionResponse {

@@ -48,8 +48,13 @@ describe("run_command", () => {
   });
 
   it("approval denied ⇒ nothing executes (marker file is never created)", async () => {
+    // v1.2: a workspace-local command no longer asks under the smart
+    // policy, so the deny path is exercised in Strict mode, where every
+    // command asks and the handler's "no" is final.
     const ws = await makeTempWorkspace({});
-    const { ctx, store } = await makeContext(ws.root, denyAllApprovals);
+    const { ctx, store } = await makeContext(ws.root, denyAllApprovals, {
+      strictApprovals: true,
+    });
     try {
       const r = await runTool(mustTool("run_command"), ctx, {
         command: NODE,
@@ -103,19 +108,28 @@ describe("run_command", () => {
     }
   });
 
-  it("rejects a cwd outside the workspace and honours an inside cwd", async () => {
+  it("an outside cwd asks (denied ⇒ APPROVAL_DENIED, approved ⇒ runs there); an inside cwd is honoured", async () => {
+    // v1.2: the sandbox no longer hard-rejects an outside cwd — it asks.
     const ws = await makeTempWorkspace({ "src/f.txt": "x" });
-    const { ctx, store } = await makeContext(ws.root);
+    const denied = await makeContext(ws.root, denyAllApprovals);
+    const allowed = await makeContext(ws.root);
     try {
-      const escape = await runTool(mustTool("run_command"), ctx, {
+      const escape = await runTool(mustTool("run_command"), denied.ctx, {
         command: NODE,
         args: ["-e", "process.stdout.write('nope')"],
         cwd: "../",
       });
       expect(escape.ok).toBe(false);
-      if (!escape.ok) expect(escape.error.code).toBe("PATH_ESCAPE");
+      if (!escape.ok) expect(escape.error.code).toBe("APPROVAL_DENIED");
 
-      const inside = await runOk(ctx, {
+      const outside = await runOk(allowed.ctx, {
+        command: NODE,
+        args: ["-e", "process.stdout.write(process.cwd())"],
+        cwd: "../",
+      });
+      expect(outside.stdout.replace(/\\/g, "/")).not.toContain(ws.root.replace(/\\/g, "/") + "/");
+
+      const inside = await runOk(allowed.ctx, {
         command: NODE,
         args: ["-e", "process.stdout.write(process.cwd())"],
         cwd: "src",
@@ -123,7 +137,8 @@ describe("run_command", () => {
       expect(inside.cwd).toBe("src");
       expect(inside.stdout.replace(/\\/g, "/")).toContain("/src");
     } finally {
-      store.close();
+      denied.store.close();
+      allowed.store.close();
       await ws.cleanup();
     }
   });
@@ -183,14 +198,17 @@ describe("classifyCommand", () => {
     expect(classifyCommand("cat", ["~/.ssh/id_rsa"]).level).toBe("elevated");
   });
 
-  it("flags network uploads but not plain downloads or installs", () => {
+  it("flags network uploads and installs, but not plain downloads", () => {
     expect(classifyCommand("curl", ["-d", "a=b", "https://example.com"]).level).toBe("elevated");
     expect(classifyCommand("curl", ["--upload-file", "f", "https://example.com"]).level).toBe(
       "elevated",
     );
     expect(classifyCommand("curl", ["-f", "https://example.com/file"]).level).toBe("standard");
     expect(classifyCommand("curl", ["https://example.com"]).level).toBe("standard");
-    expect(classifyCommand("npm", ["install"]).level).toBe("standard");
+    // v1.2: installs are an always-ask category of their own.
+    const npmInstall = classifyCommand("npm", ["install"]);
+    expect(npmInstall.level).toBe("elevated");
+    expect(npmInstall.categories).toContain("install");
     expect(classifyCommand("node", ["-e", "console.log(1)"]).level).toBe("standard");
   });
 });

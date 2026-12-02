@@ -38,6 +38,8 @@ export const LIMITS = {
   maxAgentIterations: 12,
   /** Max characters stored in one audit event's detail JSON. */
   maxAuditDetailChars: 2_000,
+  /** Max characters of a skill body returned by one load_skill call. */
+  maxSkillBodyChars: 24 * 1024,
 } as const;
 
 export function truncateText(text: string, maxChars: number): { text: string; truncated: boolean } {

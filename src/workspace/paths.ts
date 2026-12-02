@@ -48,6 +48,29 @@ export interface ResolvedPath {
 }
 
 /**
+ * Lexically resolves a user-supplied path against the root WITHOUT any
+ * containment check (v1.2). Used only by the outside-access flow: when
+ * resolveInsideWorkspace refuses a path as an escape, the file tools use
+ * this to name the exact absolute path in the outside_access approval
+ * request. The null-byte refusal applies here too. Nothing may perform
+ * I/O on the result before the user approves the outside access.
+ */
+export function lexicalAbsolutePath(root: string, userPath: string): string {
+  if (userPath.includes("\0")) {
+    throw new ForgeError(
+      "INVALID_INPUT",
+      `Path contains a null byte and was rejected: ${JSON.stringify(userPath)}`,
+    );
+  }
+  return isAbsolute(userPath) ? resolve(userPath) : resolve(root, userPath);
+}
+
+/** True for the two typed refusals that mean "this path is outside". */
+export function isEscapeError(err: unknown): boolean {
+  return err instanceof ForgeError && (err.code === "PATH_ESCAPE" || err.code === "SYMLINK_ESCAPE");
+}
+
+/**
  * Resolves a user/model-supplied path against the canonical workspace root
  * and proves the result stays inside it:
  *  1. Lexical check — `../` or an absolute path outside the root ⇒ PATH_ESCAPE.

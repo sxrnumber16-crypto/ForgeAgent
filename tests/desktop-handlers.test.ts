@@ -142,6 +142,215 @@ describe("DesktopCore files", () => {
   });
 });
 
+describe("DesktopCore recent workspaces (Home screen)", () => {
+  it("records opens most-recent-first, dedupes, and persists across instances", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "forgeagent-recents-"));
+    const dbPath = join(dir, "test.sqlite");
+    const wsA = await makeTempWorkspace({ "a.txt": "a" });
+    const wsB = await makeTempWorkspace({ "b.txt": "b" });
+    try {
+      const store1 = new ForgeStore(dbPath);
+      const core1 = new DesktopCore({ store: store1, baseConfig: baseConfig(dbPath) });
+      expect(core1.listRecents()).toEqual([]);
+      const infoA = await core1.openWorkspacePath({ path: wsA.root });
+      const infoB = await core1.openWorkspacePath({ path: wsB.root });
+      let recents = core1.listRecents();
+      expect(recents.map((r) => r.root)).toEqual([infoB.root, infoA.root]);
+      expect(recents[0]?.name).toBe(infoB.name);
+      expect(typeof recents[0]?.lastOpenedAt).toBe("string");
+      // Reopening A moves it to the front without duplicating it.
+      await core1.openWorkspacePath({ path: wsA.root });
+      recents = core1.listRecents();
+      expect(recents.map((r) => r.root)).toEqual([infoA.root, infoB.root]);
+      store1.close();
+
+      // A new core over the same store sees the persisted recents.
+      const store2 = new ForgeStore(dbPath);
+      const core2 = new DesktopCore({ store: store2, baseConfig: baseConfig(dbPath) });
+      expect(core2.listRecents().map((r) => r.root)).toEqual([infoA.root, infoB.root]);
+      store2.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await wsA.cleanup();
+      await wsB.cleanup();
+    }
+  });
+
+  it("caps the recents list at 12, dropping the oldest", async () => {
+    const store = new ForgeStore(":memory:");
+    const made: Array<{ root: string; cleanup: () => Promise<void> }> = [];
+    try {
+      const core = new DesktopCore({ store, baseConfig: baseConfig(":memory:") });
+      const roots: string[] = [];
+      for (let i = 0; i < 13; i++) {
+        const ws = await makeTempWorkspace({});
+        made.push(ws);
+        const info = await core.openWorkspacePath({ path: ws.root });
+        roots.push(info.root);
+      }
+      const recents = core.listRecents();
+      expect(recents).toHaveLength(12);
+      expect(recents[0]?.root).toBe(roots[12]);
+      expect(recents.map((r) => r.root)).not.toContain(roots[0]);
+    } finally {
+      store.close();
+      for (const ws of made) await ws.cleanup();
+    }
+  });
+
+  it("openWorkspacePath refuses a missing folder and a file with a typed error", async () => {
+    const store = new ForgeStore(":memory:");
+    const ws = await makeTempWorkspace({ "a.txt": "data" });
+    try {
+      const core = new DesktopCore({ store, baseConfig: baseConfig(":memory:") });
+      await expect(
+        core.openWorkspacePath({ path: join(tmpdir(), "forgeagent-no-such-folder-xyz") }),
+      ).rejects.toMatchObject({ code: "WORKSPACE_ERROR" });
+      await expect(core.openWorkspacePath({ path: join(ws.root, "a.txt") })).rejects.toMatchObject({
+        code: "WORKSPACE_ERROR",
+      });
+      // Failed opens are not recorded as recents.
+      expect(core.listRecents()).toEqual([]);
+    } finally {
+      store.close();
+      await ws.cleanup();
+    }
+  });
+});
+
+describe("DesktopCore provider profiles", () => {
+  // The fixtures intentionally use the v1.1 shape ({…, model}) — v1.2
+  // migrates them on read to {…, models: [{id, enabled}], scannedAt}.
+  const profiles = [
+    { id: "p1", name: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1", model: "qwen-test" },
+    { id: "p2", name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "llama-test" },
+  ];
+  const migrated = [
+    {
+      id: "p1",
+      name: "LM Studio",
+      baseUrl: "http://127.0.0.1:1234/v1",
+      models: [{ id: "qwen-test", enabled: true }],
+      scannedAt: null,
+    },
+    {
+      id: "p2",
+      name: "Ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      models: [{ id: "llama-test", enabled: true }],
+      scannedAt: null,
+    },
+  ];
+
+  it("round-trips profiles (v1.1 shape migrated on read) and persists them across instances", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "forgeagent-profiles-"));
+    const dbPath = join(dir, "test.sqlite");
+    try {
+      const store1 = new ForgeStore(dbPath);
+      const core1 = new DesktopCore({ store: store1, baseConfig: baseConfig(dbPath) });
+      const view = core1.setSettings({ "provider.profiles": JSON.stringify(profiles) });
+      expect(view.profiles).toEqual(migrated);
+      expect(view.activeProfileId).toBeNull();
+      store1.close();
+
+      const store2 = new ForgeStore(dbPath);
+      const core2 = new DesktopCore({ store: store2, baseConfig: baseConfig(dbPath) });
+      expect(core2.getSettings().profiles).toEqual(migrated);
+      store2.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("setting a profile active applies its baseUrl and model to the live config", async () => {
+    const store = new ForgeStore(":memory:");
+    try {
+      const core = new DesktopCore({ store, baseConfig: baseConfig(":memory:") });
+      core.setSettings({ "provider.profiles": JSON.stringify(profiles) });
+      const view = core.setSettings({ "provider.activeProfileId": "p2" });
+      expect(view.activeProfileId).toBe("p2");
+      expect(view.baseUrl).toBe("http://127.0.0.1:11434/v1");
+      expect(view.model).toBe("llama-test");
+      // A direct model edit that diverges from the profile clears the link.
+      const diverged = core.setSettings({ "provider.model": "something-else" });
+      expect(diverged.activeProfileId).toBeNull();
+      expect(diverged.model).toBe("something-else");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("refuses malformed profiles, secret-bearing profiles, and unknown active ids", async () => {
+    const store = new ForgeStore(":memory:");
+    try {
+      const core = new DesktopCore({ store, baseConfig: baseConfig(":memory:") });
+      expect(() => core.setSettings({ "provider.profiles": "not json" })).toThrowError(
+        /JSON array/,
+      );
+      expect(() =>
+        core.setSettings({
+          "provider.profiles": JSON.stringify([{ ...profiles[0], apiKey: "sk-nope" }]),
+        }),
+      ).toThrowError(/unsupported field/);
+      expect(store.getSetting("provider.profiles")).toBeNull();
+      core.setSettings({ "provider.profiles": JSON.stringify(profiles) });
+      expect(() => core.setSettings({ "provider.activeProfileId": "nope" })).toThrowError(
+        /Unknown provider profile id/,
+      );
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("DesktopCore listModels", () => {
+  it("returns the model ids the active endpoint reports", async () => {
+    server = createServer((req, res) => {
+      if (req.url?.endsWith("/models")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "m1" }, { id: "m2" }] }));
+      } else {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "not found" } }));
+      }
+    });
+    await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
+    const port = (server.address() as AddressInfo).port;
+    const store = new ForgeStore(":memory:");
+    try {
+      const core = new DesktopCore({
+        store,
+        baseConfig: baseConfig(":memory:", `http://127.0.0.1:${port}/v1`),
+      });
+      const out = await core.listModels();
+      expect(out.models).toEqual(["m1", "m2"]);
+      expect(out.isLocal).toBe(true);
+      expect(out.baseUrl).toBe(`http://127.0.0.1:${port}/v1`);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("surfaces an unreachable endpoint as a typed PROVIDER_ERROR, not an empty list", async () => {
+    server = createServer((_req, res) => {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "boom" } }));
+    });
+    await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
+    const port = (server.address() as AddressInfo).port;
+    const store = new ForgeStore(":memory:");
+    try {
+      const core = new DesktopCore({
+        store,
+        baseConfig: baseConfig(":memory:", `http://127.0.0.1:${port}/v1`),
+      });
+      await expect(core.listModels()).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("DesktopCore agent runs", () => {
   it("rejects a second concurrent run while one is in progress", async () => {
     // Stub provider endpoint that holds the completion until released.

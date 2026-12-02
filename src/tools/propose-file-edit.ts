@@ -1,9 +1,11 @@
 import { readFile, stat } from "node:fs/promises";
+import { sep } from "node:path";
 import { z } from "zod";
 import { ForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
 import { unifiedDiff } from "../workspace/diff.js";
-import { isSecretPath } from "../workspace/paths.js";
+import { isEscapeError, isSecretPath } from "../workspace/paths.js";
+import { requestOutsideAccess } from "./outside-access.js";
 import { hashContent } from "./proposals.js";
 import type { Tool } from "./types.js";
 
@@ -25,13 +27,17 @@ type Input = z.infer<typeof schema>;
 
 /**
  * Computes a proposed edit and its unified diff WITHOUT writing anything.
- * The proposal is stored and identified by id; apply_file_edit is the only
- * way to turn a proposal into a write, and it requires explicit approval.
+ * The proposal is stored and identified by id; apply_file_edit is the
+ * only way to turn a proposal into a write. For a path outside the
+ * workspace, an outside_access (write) approval is obtained BEFORE the
+ * diff is computed, and the grant is recorded on the proposal — applying
+ * it does not ask a second time (strict mode excepted; see
+ * src/agent/approval-policy.ts).
  */
 export const proposeFileEditTool: Tool<Input, unknown> = {
   name: "propose_file_edit",
   description:
-    "Propose an edit to a workspace file (full new content, or one unique find-and-replace). Returns a proposal id and the unified diff. Writes nothing.",
+    "Propose an edit to a file (full new content, or one unique find-and-replace). Returns a proposal id and the unified diff. Writes nothing. A path outside the workspace asks the user for an outside-access approval first.",
   risk: "read",
   schema,
   parameters: {
@@ -53,7 +59,24 @@ export const proposeFileEditTool: Tool<Input, unknown> = {
     if ((input.newContent === undefined) === (input.replace === undefined)) {
       throw new ForgeError("INVALID_INPUT", "Provide exactly one of newContent or replace.");
     }
-    const { abs, rel } = ctx.workspace.resolve(input.path);
+    let abs: string;
+    let rel: string;
+    let outside = false;
+    try {
+      const r = ctx.workspace.resolve(input.path);
+      abs = r.abs;
+      rel = r.rel;
+    } catch (err) {
+      if (!isEscapeError(err)) throw err;
+      abs = await requestOutsideAccess(ctx, {
+        userPath: input.path,
+        access: "write",
+        tool: "propose_file_edit",
+        reason: "propose_file_edit was given a path outside the open workspace.",
+      });
+      rel = abs.split(sep).join("/");
+      outside = true;
+    }
     if (isSecretPath(rel)) {
       throw new ForgeError("SECRET_FILE", `Refusing to edit secret file: ${rel}`);
     }
@@ -104,6 +127,7 @@ export const proposeFileEditTool: Tool<Input, unknown> = {
     const d = unifiedDiff(rel, before, after);
     const proposal = ctx.proposals.add({
       path: rel,
+      ...(outside ? { absPath: abs } : {}),
       isNewFile,
       beforeHash: isNewFile ? "" : hashContent(before),
       before,

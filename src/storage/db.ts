@@ -83,8 +83,11 @@ const MIGRATIONS: string[] = [
  */
 export class ForgeStore {
   private readonly db: DatabaseSync;
+  /** The path this store was opened with (":memory:" for ephemeral stores). */
+  readonly path: string;
 
   constructor(dbPath: string) {
+    this.path = dbPath;
     if (dbPath !== ":memory:") {
       mkdirSync(dirname(dbPath), { recursive: true });
     }

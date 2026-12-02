@@ -4,6 +4,7 @@ import { createCheckpointTool } from "./create-checkpoint.js";
 import { getGitDiffTool } from "./get-git-diff.js";
 import { getGitStatusTool } from "./get-git-status.js";
 import { listFilesTool } from "./list-files.js";
+import { loadSkillTool } from "./load-skill.js";
 import { proposeFileEditTool } from "./propose-file-edit.js";
 import { readFileTool } from "./read-file.js";
 import { readProjectManifestTool } from "./read-project-manifest.js";
@@ -13,7 +14,7 @@ import { searchFilesTool } from "./search-files.js";
 import { showDiffTool } from "./show-diff.js";
 import type { Tool } from "./types.js";
 
-/** All 12 PRD tools, all implemented as of Milestone 3. */
+/** The 12 PRD tools plus load_skill (v1.2, tool #13). */
 export const ALL_TOOLS: Array<Tool<never, unknown>> = [
   listFilesTool as Tool<never, unknown>,
   readFileTool as Tool<never, unknown>,
@@ -27,6 +28,7 @@ export const ALL_TOOLS: Array<Tool<never, unknown>> = [
   getGitDiffTool as Tool<never, unknown>,
   createCheckpointTool as Tool<never, unknown>,
   requestUserApprovalTool as Tool<never, unknown>,
+  loadSkillTool as Tool<never, unknown>,
 ];
 
 export function getTool(name: string): Tool<never, unknown> | undefined {

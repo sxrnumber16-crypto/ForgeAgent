@@ -5,6 +5,15 @@ import type { ForgeStore } from "../storage/db.js";
 import type { Workspace } from "../workspace/workspace.js";
 import type { ProposalStore } from "./proposals.js";
 
+/** What the load_skill tool needs: where the bundled skills live and
+ * which of them the user has disabled in Settings → Skills. */
+export interface SkillsContext {
+  /** Directory holding one <skill-name>/SKILL.md folder per skill. */
+  dir: string;
+  /** Skill names the user disabled; hidden from the model entirely. */
+  disabled: ReadonlySet<string>;
+}
+
 export interface ToolContext {
   workspace: Workspace;
   store: ForgeStore;
@@ -17,6 +26,14 @@ export interface ToolContext {
    * as run_command honour it through the same kill path as their timeout.
    */
   signal?: AbortSignal;
+  /**
+   * Smart approval policy inputs (v1.2). Absent means the default policy
+   * (non-strict). When `strictApprovals` is on, every edit and command
+   * asks, restoring the v1.0–v1.1 behaviour.
+   */
+  policy?: { strictApprovals?: boolean };
+  /** Bundled-skills wiring for the load_skill tool and the system prompt. */
+  skills?: SkillsContext;
 }
 
 /** Structured result returned by every tool call — tools never throw to callers. */

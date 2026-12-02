@@ -191,3 +191,42 @@ on Salman's Windows PC following `SETUP.md` §2–3.
 packaged, hardened, and documented — but it must **not** be called
 fully production-ready until criteria 2, 3, and 7 are closed with a
 real local model on Salman's machine.
+
+## Addendum — v1.2 approval-policy change (2026-12-02, owner-directed)
+
+The §13 criteria above were written and run against the v1.0 approval
+rule — *every file edit and every terminal command requires an explicit
+approval*. On 2026-12-02 the product owner (Salman) directed a change
+to that rule, implemented in v1.2.0 as the **smart approval policy**:
+
+- Inside the open workspace, file edits and workspace-local,
+  non-installing commands no longer ask; they apply/run directly, with
+  the diff still produced, the decision audited (`decision: "auto"`),
+  and checkpoints unaffected.
+- Approval is still required for installs/adds (including global),
+  privilege escalation, download-and-execute patterns, publishing and
+  deploys, network uploads, disk/shutdown/credential categories,
+  commands referencing paths outside the workspace, any file-tool
+  access outside the workspace (per-call `outside_access` approval),
+  and checkpoints.
+- Secret files remain refused outright everywhere; no approval can
+  override that refusal (unchanged invariant).
+- **Strict mode** (`safety.strictApprovals`, default off) restores the
+  exact pre-v1.2 ask-everything behaviour.
+
+**Supersession note.** Criteria and gate items whose evidence text
+describes the old rule (notably the §13 approval-related wording and
+the §14 "File boundary and command safety tests pass" row) are
+**superseded for the approval-gating parts only** by this addendum:
+the same properties are now verified under the new policy by
+`tests/approval-policy.test.ts` (the full auto/ask matrix),
+`tests/outside-access.test.ts` (grant, refusal, secret refusal), and
+the deliberately updated denial tests running in Strict mode
+(`tests/run-command.test.ts`, `tests/tools.test.ts`,
+`tests/adversarial.test.ts`). The boundary, secret-exclusion,
+stale-proposal, checkpoint, and audit properties themselves are
+unchanged and still pass. The v1.0 run record above is **not**
+rewritten — it stands as the record of what was verified for v1.0.0.
+
+Criteria 2, 3, and 7 remain **NOT RUN** (real local model required),
+unchanged by this addendum.

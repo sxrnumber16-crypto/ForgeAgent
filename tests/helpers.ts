@@ -33,10 +33,19 @@ export interface TestContext {
   store: ForgeStore;
 }
 
+export interface MakeContextOptions {
+  /** v1.2: Strict mode — every edit and command asks (pre-v1.2 behaviour). */
+  strictApprovals?: boolean;
+  /** v1.2: skills directory for the load_skill tool / system manifest. */
+  skillsDir?: string;
+  disabledSkills?: string[];
+}
+
 /** Builds a ToolContext over a real workspace with an in-memory audit DB. */
 export async function makeContext(
   root: string,
   approvals: ApprovalHandler = approveAllApprovals,
+  opts: MakeContextOptions = {},
 ): Promise<TestContext> {
   const workspace = await Workspace.open(root);
   const store = new ForgeStore(":memory:");
@@ -47,6 +56,10 @@ export async function makeContext(
     sessionId,
     approvals,
     proposals: new ProposalStore(),
+    policy: { strictApprovals: opts.strictApprovals ?? false },
+    ...(opts.skillsDir
+      ? { skills: { dir: opts.skillsDir, disabled: new Set(opts.disabledSkills ?? []) } }
+      : {}),
   };
   return { ctx, store };
 }

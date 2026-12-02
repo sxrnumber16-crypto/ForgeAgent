@@ -5,8 +5,10 @@ import { detectCheckCommands } from "../agent-core/project-commands.js";
 import { approveAllApprovals, denyAllApprovals, type ApprovalHandler } from "../policy/policy.js";
 import { MockProvider } from "../providers/mock.js";
 import { OpenAICompatibleProvider } from "../providers/openai-compatible.js";
+import type { ReasoningEffort } from "../providers/types.js";
 import { loadConfig } from "../shared/config.js";
 import { ForgeError, toForgeError } from "../shared/errors.js";
+import { defaultSkillsDir } from "../skills/skills.js";
 import { ForgeStore } from "../storage/db.js";
 import { getTool } from "../tools/registry.js";
 import { ProposalStore } from "../tools/proposals.js";
@@ -43,17 +45,29 @@ Notes:
   - edit prints the unified diff and writes only after explicit approval:
     an interactive y/N prompt, or --yes as a per-invocation approval typed
     by you. Without a terminal and without --yes/--no, edits are denied.
+    (The edit command always asks — it is a direct user action. The ask
+    agent loop follows the smart approval policy below.)
+  - Smart approval policy (v1.2): inside the workspace, the agent's
+    edits and ordinary build/test/git commands run without prompting.
+    Installs, publishing/deploys, privilege escalation, download-and-
+    execute patterns, and anything touching paths outside the workspace
+    ask first (prompt, or --yes/--no). Secret files are always refused.
+    The desktop app's Strict mode setting (safety.strictApprovals in
+    the shared settings store) makes ask prompt for everything, as
+    before v1.2.
   - check detects the project's check commands (package.json test/build/
-    typecheck scripts, pytest, cargo test) and runs each through the same
-    approval gate as run_command: one prompt per command, or --yes.
-    It prints each exit code and a final PASS/FAIL based on the real exit
-    codes, and itself exits 0 (all passed) or 1.
+    typecheck scripts, pytest, cargo test) and runs each through the
+    same policy gate as run_command. It prints each exit code and a
+    final PASS/FAIL based on the real exit codes, and itself exits 0
+    (all passed) or 1.
   - checkpoint creates a recovery checkpoint after approval: a git ref
     (refs/forgeagent/checkpoints/<id>) in git workspaces, otherwise a
     backup copy under .forgeagent/checkpoints/.
   - ask --mock uses the scripted mock provider (labelled as such), not a
     real model. Without --mock it uses FORGEAGENT_PROVIDER_URL /
     FORGEAGENT_MODEL (default local endpoint http://127.0.0.1:1234/v1).
+    Bundled skills (skills/ folder) are listed to the model and can be
+    loaded with the load_skill tool; the ui.effort setting is honoured.
 `;
 
 interface ParsedArgs {
@@ -139,16 +153,33 @@ export async function runCli(argv: string[], ioOverride?: Partial<CliIo>): Promi
 
   const openContext = async (
     workspaceDir: string,
+    opts: { forceStrict?: boolean } = {},
   ): Promise<{ ctx: ToolContext; store: ForgeStore }> => {
     const workspace = await Workspace.open(workspaceDir);
     const store = new ForgeStore(dbPath);
     const sessionId = store.createSession(workspace.root, `cli:${command}`);
+    // The CLI shares the desktop app's settings store: Strict mode and
+    // disabled skills set in the app apply here too (v1.2).
+    const strictApprovals =
+      opts.forceStrict === true || store.getSetting("safety.strictApprovals") === "true";
+    let disabledSkills = new Set<string>();
+    try {
+      const raw = store.getSetting("skills.disabled");
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      if (Array.isArray(parsed)) {
+        disabledSkills = new Set(parsed.filter((x): x is string => typeof x === "string"));
+      }
+    } catch {
+      disabledSkills = new Set();
+    }
     const ctx: ToolContext = {
       workspace,
       store,
       sessionId,
       approvals: buildApprovals(),
       proposals: new ProposalStore(),
+      policy: { strictApprovals },
+      skills: { dir: defaultSkillsDir(), disabled: disabledSkills },
     };
     return { ctx, store };
   };
@@ -231,7 +262,9 @@ export async function runCli(argv: string[], ioOverride?: Partial<CliIo>): Promi
             "edit needs either --content-file <file> or --replace <old> --with <new>.",
           );
         }
-        const { ctx, store } = await openContext(needWorkspace());
+        // The edit command is a direct user action with its own y/N
+        // confirmation UX: it always asks, whatever the policy setting.
+        const { ctx, store } = await openContext(needWorkspace(), { forceStrict: true });
         try {
           const proposeTool = getTool("propose_file_edit");
           const applyTool = getTool("apply_file_edit");
@@ -318,8 +351,14 @@ export async function runCli(argv: string[], ioOverride?: Partial<CliIo>): Promi
                 timeoutMs: config.provider.timeoutMs,
               });
           const agent = new Agent(provider, ctx);
+          const effortSetting = store.getSetting("ui.effort");
+          const effort: ReasoningEffort | undefined =
+            effortSetting === "low" || effortSetting === "medium" || effortSetting === "high"
+              ? effortSetting
+              : undefined;
           const result = await agent.run(task, {
             maxIterations: config.maxAgentIterations,
+            ...(effort ? { effort } : {}),
             onEvent: (e) => {
               if (e.type === "tool_call") io.err(`[tool] ${e.name ?? ""} …`);
               if (e.type === "tool_result")
