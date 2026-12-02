@@ -582,6 +582,11 @@ describe("adversarial: checkpoint restore (recovery proof)", () => {
       await git(ws.root, ["init", "-q", "-b", "main"]);
       await git(ws.root, ["config", "user.email", "test@example.com"]);
       await git(ws.root, ["config", "user.name", "Test"]);
+      // Pin line endings: with git's default core.autocrlf=true on Windows,
+      // restore would rewrite LF as CRLF and the byte-exact assertions below
+      // would fail on platform conversion, not on restore correctness.
+      await git(ws.root, ["config", "core.autocrlf", "false"]);
+      await git(ws.root, ["config", "core.eol", "lf"]);
       await git(ws.root, ["add", "."]);
       await git(ws.root, ["commit", "-q", "-m", "init"]);
 
