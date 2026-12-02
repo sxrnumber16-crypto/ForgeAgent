@@ -2,6 +2,17 @@
 
 User-visible changes to ForgeAgent.
 
+## [1.2.1] — 2026-12-02 — Approval card placement
+
+- **Approval cards now appear directly above the composer** (the task
+  input), anchored at the bottom of the conversation column like a
+  permission prompt, instead of at the top of the conversation. The
+  message list scrolls independently above the card; when no approval
+  is pending, nothing renders there and the layout is unchanged. Card
+  content, risk pills, and Approve/Reject behaviour are identical;
+  long diffs/details inside the anchored card scroll internally so
+  the buttons always stay visible.
+
 ## [1.2.0] — 2026-12-02 — Model auto-scan, smart approvals, built-in skills
 
 - **Provider model auto-scan.** Adding a provider profile now asks only

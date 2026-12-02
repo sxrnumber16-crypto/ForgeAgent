@@ -1100,13 +1100,35 @@ input[type="checkbox"].switch {
 
 /* ---- approval card ----------------------------------------------------- */
 
+/* Anchored action area directly above the composer (v1.2.1): pending
+   approval cards live here, outside the scrolling message list, so the
+   decision sits next to the input like a permission prompt should.
+   Renders nothing when no approval is pending. The horizontal measure
+   matches the composer's (14px), and the detail caps below keep a long
+   diff from growing the card until it squeezes the conversation — the
+   card's own buttons always stay visible. */
+.approval-area {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 14px 10px;
+}
+.approval-area .approval-detail {
+  max-height: 200px;
+  overflow-y: auto;
+}
+.approval-area .diff-body {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
 .approval-card {
   border: 1px solid var(--border-strong);
   border-left: 3px solid var(--warn);
   background: var(--card);
   border-radius: 12px;
   padding: 14px 16px;
-  margin: 0 20px;
   box-shadow: var(--shadow);
 }
 .approval-card.elevated {

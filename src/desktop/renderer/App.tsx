@@ -688,12 +688,6 @@ export function App() {
               </div>
             ) : null}
 
-            {approvals.map((req) => (
-              <div key={req.approvalId} style={{ paddingTop: 10 }}>
-                <ApprovalCard request={req} onRespond={(id, ok) => void handleApproval(id, ok)} />
-              </div>
-            ))}
-
             <div className="conversation" aria-label="Conversation history" role="log">
               {chat.length === 0 ? (
                 <div className="empty">
@@ -754,6 +748,18 @@ export function App() {
                 >
                   ×
                 </button>
+              </div>
+            ) : null}
+
+            {approvals.length > 0 ? (
+              <div className="approval-area" aria-label="Pending approvals">
+                {approvals.map((req) => (
+                  <ApprovalCard
+                    key={req.approvalId}
+                    request={req}
+                    onRespond={(id, ok) => void handleApproval(id, ok)}
+                  />
+                ))}
               </div>
             ) : null}
 

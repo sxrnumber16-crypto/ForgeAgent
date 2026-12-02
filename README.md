@@ -272,7 +272,8 @@ What each part of the window does:
 - **Approval cards:** whenever the smart approval policy needs a
   decision — an install or publish command, access outside the
   workspace, a checkpoint, or anything at all in Strict mode — a card
-  appears with the exact details: the unified diff for edits, the exact
+  appears directly above the composer with the exact details: the
+  unified diff for edits, the exact
   command + working directory + risk level for commands, the absolute
   path + read/write for outside access. Approve/Reject are explicit
   clicks; there is no other way to approve, and closing the window
