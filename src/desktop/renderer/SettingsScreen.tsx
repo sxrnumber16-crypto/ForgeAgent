@@ -5,6 +5,7 @@ import {
   type IpcConnectionReport,
   type IpcMcpServer,
   type IpcMcpServerStatus,
+  type IpcProviderPreset,
   type IpcResult,
   type IpcSkillInfo,
   type IpcSlashCommand,
@@ -101,7 +102,10 @@ function Switch({
  * automatically (no hand-typed model names), models are enabled or
  * disabled per profile, and the Safety page carries the one real
  * policy toggle (Strict mode) alongside the enforced-by-core facts.
- * The API key field is session-only and never persisted.
+ * Since v1.7 the Providers page starts from the built-in provider
+ * catalog (base URLs baked in — only an API key to type), and a
+ * profile's key is saved in the local database and reused until
+ * replaced or removed; the separate session key stays memory-only.
  */
 export function SettingsScreen({
   settings,
@@ -113,6 +117,8 @@ export function SettingsScreen({
   onSetApiKey,
   onTest,
   onScanProfile,
+  onListPresets,
+  onSetProfileApiKey,
   onListSkills,
   onListCommands,
   onMcpStatus,
@@ -127,7 +133,12 @@ export function SettingsScreen({
   onSave: (patch: SettingsPatch) => Promise<string | null>;
   onSetApiKey: (apiKey: string | null) => Promise<string | null>;
   onTest: () => Promise<IpcResult<IpcConnectionReport>>;
-  onScanProfile: (baseUrl: string) => Promise<IpcResult<ScanProfileData>>;
+  onScanProfile: (
+    baseUrl: string,
+    opts?: { apiKey?: string; profileId?: string },
+  ) => Promise<IpcResult<ScanProfileData>>;
+  onListPresets: () => Promise<IpcResult<IpcProviderPreset[]>>;
+  onSetProfileApiKey: (profileId: string, apiKey: string | null) => Promise<string | null>;
   onListSkills: () => Promise<IpcResult<IpcSkillInfo[]>>;
   onListCommands: () => Promise<IpcResult<IpcSlashCommand[]>>;
   onMcpStatus: () => Promise<IpcResult<IpcMcpServerStatus[]>>;
@@ -171,6 +182,8 @@ export function SettingsScreen({
             onSetApiKey={onSetApiKey}
             onTest={onTest}
             onScanProfile={onScanProfile}
+            onListPresets={onListPresets}
+            onSetProfileApiKey={onSetProfileApiKey}
           />
         ) : null}
         {page === "models" ? <ModelsPage settings={settings} onSave={onSave} /> : null}
@@ -228,8 +241,9 @@ function GeneralPage({
           <div className="setting-text">
             <div className="setting-title">Data file</div>
             <div className="setting-desc">
-              Sessions, audit events, and settings live in this local SQLite file. File contents and
-              API keys are never stored in it.
+              Sessions, audit events, and settings live in this local SQLite file. File contents are
+              never stored in it; a provider API key is stored only when you save one on a profile
+              (Providers page), so that profile keeps working until you replace or remove it.
             </div>
           </div>
           <div className="setting-control mono small break-all">
@@ -419,12 +433,19 @@ function ProvidersPage({
   onSetApiKey,
   onTest,
   onScanProfile,
+  onListPresets,
+  onSetProfileApiKey,
 }: {
   settings: SettingsView;
   onSave: (patch: SettingsPatch) => Promise<string | null>;
   onSetApiKey: (apiKey: string | null) => Promise<string | null>;
   onTest: () => Promise<IpcResult<IpcConnectionReport>>;
-  onScanProfile: (baseUrl: string) => Promise<IpcResult<ScanProfileData>>;
+  onScanProfile: (
+    baseUrl: string,
+    opts?: { apiKey?: string; profileId?: string },
+  ) => Promise<IpcResult<ScanProfileData>>;
+  onListPresets: () => Promise<IpcResult<IpcProviderPreset[]>>;
+  onSetProfileApiKey: (profileId: string, apiKey: string | null) => Promise<string | null>;
 }) {
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [apiKey, setApiKey] = useState("");
@@ -439,11 +460,27 @@ function ProvidersPage({
   const [pName, setPName] = useState("");
   const [pBaseUrl, setPBaseUrl] = useState("");
   const [pContextWindow, setPContextWindow] = useState("32768");
+  // v1.7: the catalog preset the form was filled from (null = Custom),
+  // the key typed into the form, and the preset picker filter.
+  const [presets, setPresets] = useState<IpcProviderPreset[]>([]);
+  const [pPresetId, setPPresetId] = useState<string | null>(null);
+  const [pApiKey, setPApiKey] = useState("");
+  const [presetFilter, setPresetFilter] = useState("");
   const profiles = settings.profiles ?? [];
 
   useEffect(() => {
     setBaseUrl(settings.baseUrl);
   }, [settings.baseUrl]);
+
+  useEffect(() => {
+    let live = true;
+    void onListPresets().then((res) => {
+      if (live && res.ok) setPresets(res.data);
+    });
+    return () => {
+      live = false;
+    };
+  }, [onListPresets]);
 
   const flash = (err: string | null, okText: string) => {
     setError(err);
@@ -464,19 +501,47 @@ function ProvidersPage({
     setPName("");
     setPBaseUrl("");
     setPContextWindow("32768");
+    setPPresetId(null);
+    setPApiKey("");
+    setPresetFilter("");
   };
+
+  /** Fills the add form from a catalog preset: name + base URL are
+   * baked in; the only thing left to type is the API key. */
+  const choosePreset = (preset: IpcProviderPreset) => {
+    setPPresetId(preset.id);
+    setPName(preset.name);
+    setPBaseUrl(preset.baseUrl);
+    setPApiKey("");
+  };
+
+  const chooseCustom = () => {
+    setPPresetId(null);
+    setPName("");
+    setPBaseUrl("");
+    setPApiKey("");
+  };
+
+  const formPreset = presets.find((p) => p.id === pPresetId) ?? null;
+  const editingProfile = profiles.find((p) => p.id === editingId) ?? null;
+  // The key field shows for key-requiring presets and for Custom
+  // (optional there); local presets never ask for one. In edit mode it
+  // is the replace-key field.
+  const showKeyField = editingId !== null || formPreset === null || formPreset.requiresKey;
+  const keyRequired = editingId === null && formPreset !== null && formPreset.requiresKey;
 
   /** Scans an endpoint and builds the profile fields from the result.
    * A failed scan is NOT fatal: the profile saves with no models and a
    * null scannedAt, and the caller surfaces the error plus Rescan. */
   const scanForProfile = async (
     url: string,
+    key?: string,
   ): Promise<{
     models: ProviderProfile["models"];
     scannedAt: string | null;
     error: string | null;
   }> => {
-    const res = await onScanProfile(url);
+    const res = await onScanProfile(url, key ? { apiKey: key } : undefined);
     if (!res.ok) return { models: [], scannedAt: null, error: res.error.message };
     return {
       models: res.data.models.map((id) => ({ id, enabled: true })),
@@ -489,7 +554,10 @@ function ProvidersPage({
     const name = pName.trim();
     const url = pBaseUrl.trim();
     if (!name || !url) {
-      flash("A profile needs a name and an endpoint. Its models are scanned automatically.", "");
+      flash(
+        "A profile needs a name and an endpoint. Pick a provider above, or choose Custom provider and type both.",
+        "",
+      );
       return;
     }
     const cw = Number(pContextWindow);
@@ -497,19 +565,37 @@ function ProvidersPage({
       flash("Context window must be a whole number of tokens between 1024 and 10000000.", "");
       return;
     }
+    const key = pApiKey.trim();
     if (editingId) {
       const next = profiles.map((p) =>
         p.id === editingId ? { ...p, name, baseUrl: url, contextWindow: cw } : p,
       );
-      void saveProfiles(next).then((err) => {
-        if (!err) resetProfileForm();
-        flash(err, "Profile saved. Use Rescan on it if the endpoint changed.");
-      });
+      void (async () => {
+        const err = await saveProfiles(next);
+        if (err) {
+          flash(err, "");
+          return;
+        }
+        // A typed key replaces the saved one; an empty field leaves
+        // the saved key untouched (Remove key is the explicit delete).
+        const kerr = key ? await onSetProfileApiKey(editingId, key) : null;
+        if (kerr) {
+          flash(`Profile saved, but the API key was not: ${kerr}`, "");
+          return;
+        }
+        resetProfileForm();
+        flash(
+          null,
+          key
+            ? "Profile saved — API key replaced."
+            : "Profile saved. Use Rescan on it if the endpoint changed.",
+        );
+      })();
       return;
     }
     setScanning("add");
     void (async () => {
-      const scan = await scanForProfile(url);
+      const scan = await scanForProfile(url, key || undefined);
       const profile: ProviderProfile = {
         id: newProfileId(),
         name,
@@ -517,6 +603,7 @@ function ProvidersPage({
         models: scan.models,
         scannedAt: scan.scannedAt,
         contextWindow: cw,
+        ...(pPresetId ? { presetId: pPresetId } : {}),
       };
       const err = await saveProfiles([...profiles, profile]);
       setScanning(null);
@@ -524,7 +611,14 @@ function ProvidersPage({
         flash(err, "");
         return;
       }
+      // The key is saved against the new profile: entered once, it is
+      // reused for this provider's scans and runs from now on.
+      const kerr = key ? await onSetProfileApiKey(profile.id, key) : null;
       resetProfileForm();
+      if (kerr) {
+        flash(`Profile "${name}" was saved, but its API key was not: ${kerr}`, "");
+        return;
+      }
       if (scan.error) {
         flash(
           `Profile "${name}" was saved, but the model scan failed: ${scan.error} Start the server, then use Rescan on the profile.`,
@@ -539,7 +633,8 @@ function ProvidersPage({
   const rescanProfile = (p: ProviderProfile) => {
     setScanning(p.id);
     void (async () => {
-      const res = await onScanProfile(p.baseUrl);
+      // The profile's saved key (if any) authenticates the rescan.
+      const res = await onScanProfile(p.baseUrl, { profileId: p.id });
       setScanning(null);
       if (!res.ok) {
         flash(`Rescan of "${p.name}" failed: ${res.error.message}`, "");
@@ -567,7 +662,7 @@ function ProvidersPage({
     <div>
       <PageHead
         title="Providers"
-        desc="The endpoint the agent talks to, saved profiles with their scanned models, and the session API key. Adding a provider scans its models automatically — there is no model name to type."
+        desc="The endpoint the agent talks to, and saved profiles with their scanned models. Add a provider from the built-in catalog — its base URL is filled in, you type only the API key — or add a Custom provider with your own endpoint. Adding scans all of the provider's models automatically."
       />
 
       <h3 className="section-title">Active endpoint</h3>
@@ -670,8 +765,8 @@ function ProvidersPage({
       <h3 className="section-title">Profiles</h3>
       {profiles.length === 0 ? (
         <p className="small muted">
-          No saved profiles yet. Add one to switch between endpoints (for example LM Studio and
-          Ollama) with one click — its models are scanned when you add it.
+          No saved profiles yet. Add one from the catalog below to switch between providers with one
+          click — its models are scanned when you add it.
         </p>
       ) : (
         profiles.map((p) => {
@@ -697,6 +792,14 @@ function ProvidersPage({
                       ? `Scanned ${new Date(p.scannedAt).toLocaleString()}`
                       : "Never scanned (added before automatic scanning, or the scan failed)"}
                     {" · "}Context window: {(p.contextWindow ?? 32768).toLocaleString()} tokens
+                    {" · "}
+                    {p.hasApiKey ? (
+                      <span className="badge ok">API key saved</span>
+                    ) : isLocalUrl(p.baseUrl) ? (
+                      "No API key (local provider)"
+                    ) : (
+                      "No API key saved"
+                    )}
                   </div>
                 </div>
                 <div className="row">
@@ -727,6 +830,8 @@ function ProvidersPage({
                       setPName(p.name);
                       setPBaseUrl(p.baseUrl);
                       setPContextWindow(String(p.contextWindow ?? 32768));
+                      setPPresetId(p.presetId ?? null);
+                      setPApiKey("");
                     }}
                     aria-label={`Edit profile ${p.name}`}
                   >
@@ -770,7 +875,65 @@ function ProvidersPage({
       )}
 
       <div className="profile-form">
-        <h4>{editingId ? "Edit profile" : "Add profile"}</h4>
+        <h4>{editingId ? "Edit profile" : "Add provider"}</h4>
+        {editingId ? null : (
+          <>
+            <label htmlFor="preset-search">Provider</label>
+            <input
+              id="preset-search"
+              value={presetFilter}
+              onChange={(e) => setPresetFilter(e.target.value)}
+              placeholder="Search providers…"
+              aria-label="Search providers"
+            />
+            <div className="preset-list" role="listbox" aria-label="Built-in providers">
+              {presets
+                .filter(
+                  (preset) =>
+                    presetFilter.trim() === "" ||
+                    preset.name.toLowerCase().includes(presetFilter.trim().toLowerCase()) ||
+                    preset.baseUrl.toLowerCase().includes(presetFilter.trim().toLowerCase()),
+                )
+                .map((preset) => (
+                  <button
+                    type="button"
+                    key={preset.id}
+                    role="option"
+                    aria-selected={pPresetId === preset.id}
+                    aria-label={`Choose provider ${preset.name}`}
+                    className={`preset-row${pPresetId === preset.id ? " selected" : ""}`}
+                    onClick={() => choosePreset(preset)}
+                  >
+                    <span className="preset-main">
+                      <span className="preset-name">{preset.name}</span>
+                      <span className="muted small mono break-all">{preset.baseUrl}</span>
+                      {preset.note ? <span className="muted small">{preset.note}</span> : null}
+                    </span>
+                    <span className={preset.requiresKey ? "chip remote" : "chip"}>
+                      {preset.requiresKey ? "API key" : "No key needed"}
+                    </span>
+                  </button>
+                ))}
+              <button
+                type="button"
+                role="option"
+                aria-selected={pPresetId === null}
+                aria-label="Choose a custom provider"
+                className={`preset-row${pPresetId === null ? " selected" : ""}`}
+                onClick={chooseCustom}
+              >
+                <span className="preset-main">
+                  <span className="preset-name">Custom provider</span>
+                  <span className="muted small">
+                    Any other OpenAI-compatible endpoint — you type the base URL and, if it needs
+                    one, the API key.
+                  </span>
+                </span>
+                <span className="chip">Base URL + key</span>
+              </button>
+            </div>
+          </>
+        )}
         <label htmlFor="profile-name">Profile name</label>
         <input
           id="profile-name"
@@ -785,6 +948,55 @@ function ProvidersPage({
           onChange={(e) => setPBaseUrl(e.target.value)}
           placeholder="http://127.0.0.1:1234/v1"
         />
+        {formPreset && !formPreset.requiresKey && !editingId ? (
+          <p className="small muted" style={{ margin: "6px 0 0" }}>
+            This is a local provider — no API key needed. Just make sure the server is running, then
+            add it.
+          </p>
+        ) : null}
+        {showKeyField ? (
+          <>
+            <label htmlFor="profile-api-key">
+              {editingId ? "API key" : keyRequired ? "API key" : "API key (optional)"}
+            </label>
+            <input
+              id="profile-api-key"
+              type="password"
+              value={pApiKey}
+              onChange={(e) => setPApiKey(e.target.value)}
+              placeholder={
+                editingId
+                  ? editingProfile?.hasApiKey
+                    ? "Key saved — type a new one to replace it"
+                    : "No key saved — type one to save it"
+                  : "Paste the provider's API key"
+              }
+              autoComplete="off"
+            />
+            <p className="small muted" style={{ margin: "4px 0 0" }}>
+              {editingId
+                ? "Leave empty to keep the saved key. The key is stored in this app's local database and reused for this profile's scans and runs — it is never shown again, logged, or exported."
+                : "Saved once in this app's local database and reused for this provider's scans and runs until you replace or remove it — no need to type it again. It is never shown again, logged, or exported."}
+            </p>
+            {editingId && editingProfile?.hasApiKey ? (
+              <div className="row" style={{ marginTop: 6 }}>
+                <span className="badge ok">API key saved</span>
+                <button
+                  type="button"
+                  className="danger-outline"
+                  onClick={() => {
+                    void onSetProfileApiKey(editingId, null).then((err) =>
+                      flash(err, "API key removed from this profile."),
+                    );
+                  }}
+                  aria-label={`Remove the saved API key of profile ${editingProfile.name}`}
+                >
+                  Remove key
+                </button>
+              </div>
+            ) : null}
+          </>
+        ) : null}
         <label htmlFor="profile-context-window">Context window (tokens)</label>
         <input
           id="profile-context-window"
@@ -812,7 +1024,7 @@ function ProvidersPage({
             disabled={scanning === "add"}
             onClick={submitProfile}
           >
-            {editingId ? "Save changes" : scanning === "add" ? "Scanning…" : "Add profile"}
+            {editingId ? "Save changes" : scanning === "add" ? "Scanning…" : "Add provider"}
           </button>
           {editingId ? (
             <button type="button" onClick={resetProfileForm}>
@@ -822,8 +1034,10 @@ function ProvidersPage({
         </div>
       </div>
 
-      <h3 className="section-title">API key</h3>
-      <label htmlFor="provider-api-key">API key (session only — never saved)</label>
+      <h3 className="section-title">Session API key</h3>
+      <label htmlFor="provider-api-key">
+        API key for the direct endpoint (session only — never saved)
+      </label>
       <input
         id="provider-api-key"
         type="password"
@@ -837,10 +1051,11 @@ function ProvidersPage({
         {settings.sessionApiKeySet
           ? "API key set for this session (entered here)."
           : settings.apiKeySet
-            ? "API key set from the environment (FORGEAGENT_API_KEY)."
+            ? "API key set from the environment (FORGEAGENT_API_KEY), or saved on the active profile."
             : "No API key set. Local endpoints usually need none."}{" "}
-        The key is held in the main process's memory only; it is never written to disk, the
-        database, logs, or audit events, and it is gone when the app exits.
+        This fallback key is for the endpoint set directly above; it is held in the main process's
+        memory only and is gone when the app exits. A key saved on a profile (above) is stored in
+        the local database instead, and takes precedence whenever that profile is active.
       </p>
       <div className="row">
         <button

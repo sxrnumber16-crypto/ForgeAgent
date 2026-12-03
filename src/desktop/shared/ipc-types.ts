@@ -35,6 +35,8 @@ export const IPC = {
   providerTest: "provider:test",
   providerListModels: "provider:listModels",
   providerScanProfile: "provider:scanProfile",
+  providerListPresets: "provider:listPresets",
+  providerSetProfileApiKey: "provider:setProfileApiKey",
   skillsList: "skills:list",
   appInfo: "app:info",
   settingsGet: "settings:get",
@@ -101,14 +103,19 @@ export interface ProfileModel {
 }
 
 /**
- * A saved provider profile (Providers settings page). No secrets — the
- * API key is never part of a profile; it stays session-only. Since
- * v1.2 a profile carries the models its endpoint reported at scan time
- * (no hand-typed model name): `models` is that scanned list with
- * per-model enable flags, and `scannedAt` is when the scan ran (null
- * when the scan has never succeeded — e.g. the server was down when
- * the profile was added, or the profile predates v1.2 and was migrated
- * from the old single-model shape).
+ * A saved provider profile (Providers settings page). Since v1.2 a
+ * profile carries the models its endpoint reported at scan time (no
+ * hand-typed model name): `models` is that scanned list with per-model
+ * enable flags, and `scannedAt` is when the scan ran (null when the
+ * scan has never succeeded — e.g. the server was down when the profile
+ * was added, or the profile predates v1.2 and was migrated from the
+ * old single-model shape).
+ *
+ * The profile's API key is NOT a field here (v1.7): keys live in a
+ * separate settings entry in the local database, keyed by profile id,
+ * and never cross the IPC boundary. What crosses is `hasApiKey` — a
+ * view-only annotation the core computes for the settings view; it is
+ * stripped again when profiles are saved back.
  */
 export interface ProviderProfile {
   id: string;
@@ -118,6 +125,25 @@ export interface ProviderProfile {
   scannedAt: string | null;
   /** Context window in tokens for the context meter + compaction (v1.3). Default 32768 when absent. */
   contextWindow?: number;
+  /** Catalog preset this profile was created from (v1.7), when any. */
+  presetId?: string;
+  /** View-only: the core has an API key saved for this profile (v1.7).
+   * Never persisted inside the profiles list and never the key itself. */
+  hasApiKey?: boolean;
+}
+
+/**
+ * One built-in provider preset (v1.7): name + OpenAI-compatible base
+ * URL baked in, so adding the provider takes only an API key. Mirrors
+ * `ProviderPreset` in src/providers/catalog.ts — the catalog is the
+ * source of truth and reaches the renderer over provider:listPresets.
+ */
+export interface IpcProviderPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  requiresKey: boolean;
+  note?: string;
 }
 
 /** Default context window (tokens) when a profile does not set one (v1.3). */
@@ -130,8 +156,10 @@ export interface ScanProfileData {
   isLocal: boolean;
 }
 
-/** Hard cap on models kept per provider profile. */
-export const MAX_PROFILE_MODELS = 200;
+/** Hard cap on models kept per provider profile. Sized for the
+ * largest real catalogs (OpenRouter lists several hundred models);
+ * a scan returns every model the endpoint reports up to this cap. */
+export const MAX_PROFILE_MODELS = 1000;
 
 /**
  * Merges a fresh scan into a profile's stored model list (Rescan):
@@ -591,8 +619,24 @@ export interface ForgeApi {
   /** Model ids reported by the active endpoint (GET /models). */
   listModels(): Promise<IpcResult<ModelListData>>;
   /** Scan ONE endpoint for its models (GET /models) — used when a
-   * provider profile is added or rescanned (v1.2). */
-  scanProfile(baseUrl: string): Promise<IpcResult<ScanProfileData>>;
+   * provider profile is added or rescanned (v1.2). The optional key is
+   * the one typed into the add form (v1.7); `profileId` makes a rescan
+   * use that profile's saved key. The key is used for this one request
+   * and never echoed back. */
+  scanProfile(
+    baseUrl: string,
+    opts?: { apiKey?: string; profileId?: string },
+  ): Promise<IpcResult<ScanProfileData>>;
+  /** The built-in provider catalog (v1.7): presets with baked-in base URLs. */
+  listPresets(): Promise<IpcResult<IpcProviderPreset[]>>;
+  /** Save (or, with null, remove) one profile's API key (v1.7). The key
+   * is stored in the local settings database and reused for that
+   * profile's scans and runs until replaced or removed; only whether a
+   * key is set comes back. */
+  setProfileApiKey(
+    profileId: string,
+    apiKey: string | null,
+  ): Promise<IpcResult<{ profileId: string; apiKeySet: boolean }>>;
   /** Bundled skills with their enabled flags and bodies (v1.2). */
   listSkills(): Promise<IpcResult<IpcSkillInfo[]>>;
   /** Built-in + custom slash commands for the open workspace (v1.5). */

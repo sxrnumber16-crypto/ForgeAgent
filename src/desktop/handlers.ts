@@ -17,6 +17,7 @@ import { McpManager } from "../mcp/manager.js";
 import { MCP_SERVER_NAME, type McpServerConfig } from "../mcp/types.js";
 import type { RunAttachment } from "../agent-core/attachments.js";
 import type { ChatMessage, ModelProvider, ReasoningEffort } from "../providers/types.js";
+import { PROVIDER_PRESETS } from "../providers/catalog.js";
 import { loadInstructions, type LoadedInstructions } from "../workspace/instructions.js";
 import { PlanStore } from "../tools/plan.js";
 import { QuestionBroker } from "./question-broker.js";
@@ -62,6 +63,7 @@ import {
   type IpcGitStatus,
   type IpcMcpServer,
   type IpcMcpServerStatus,
+  type IpcProviderPreset,
   type IpcSessionInfo,
   type IpcSkillInfo,
   type IpcSlashCommand,
@@ -268,7 +270,15 @@ const MAX_PROFILES = 25;
  * with the endpoint's real list.
  *
  * Any field outside the known set (above all an apiKey) is refused, so
- * a profile can never become a side channel for persisting a secret.
+ * a profile can never become a side channel for smuggling a secret
+ * through the settings round-trip. Since v1.7 a profile's API key is
+ * persisted — but in its OWN settings entry ("provider.profileKeys",
+ * keyed by profile id, written only by provider:setProfileApiKey), so
+ * the profiles list itself still never contains one. Two v1.7 fields
+ * are accepted here: `presetId` (catalog metadata, persisted) and
+ * `hasApiKey` (a view-only annotation the core computes for the
+ * renderer — accepted so the settings view round-trips, then stripped:
+ * the stored value is always recomputed from the key store).
  */
 function validateProfiles(value: unknown): ProviderProfile[] {
   if (!Array.isArray(value)) {
@@ -288,12 +298,14 @@ function validateProfiles(value: unknown): ProviderProfile[] {
       "models",
       "scannedAt",
       "contextWindow",
+      "presetId",
+      "hasApiKey",
     ]);
     for (const key of Object.keys(rec)) {
       if (!allowed.has(key)) {
         throw new ForgeError(
           "INVALID_INPUT",
-          `provider.profiles[${i}] has an unsupported field "${key}". Profiles hold no secrets — API keys are session-only and are never stored.`,
+          `provider.profiles[${i}] has an unsupported field "${key}". Profiles never carry API keys — a profile's key is stored separately (provider:setProfileApiKey) and never travels with the profile.`,
         );
       }
     }
@@ -361,6 +373,12 @@ function validateProfiles(value: unknown): ProviderProfile[] {
       rec["contextWindow"] !== undefined
         ? assertContextWindow(rec["contextWindow"], `provider.profiles[${i}].contextWindow`)
         : undefined;
+    const presetId =
+      rec["presetId"] !== undefined
+        ? assertString(rec["presetId"], `provider.profiles[${i}].presetId`, 100)
+        : undefined;
+    // `hasApiKey` is deliberately NOT carried over: it is recomputed
+    // from the key store every time the settings view is built.
     return {
       id,
       name,
@@ -368,6 +386,7 @@ function validateProfiles(value: unknown): ProviderProfile[] {
       models,
       scannedAt,
       ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(presetId !== undefined ? { presetId } : {}),
     };
   });
 }
@@ -399,6 +418,32 @@ function readProfiles(store: ForgeStore): ProviderProfile[] {
   } catch {
     return [];
   }
+}
+
+/** Settings key holding the per-profile API keys (v1.7): a JSON object
+ * mapping profile id → key. Written ONLY by setProfileApiKey and the
+ * prune-on-profile-save path — never through settings:set, whose patch
+ * keys refuse anything key-like. The values are the user's own local
+ * configuration (like MCP server env values): they live in the user's
+ * SQLite settings database and are never logged, audited, exported, or
+ * sent to the renderer. */
+const PROFILE_KEYS_SETTING = "provider.profileKeys";
+
+/** Stored per-profile API keys, tolerant of a corrupt value (none). */
+function readProfileKeys(store: ForgeStore): Map<string, string> {
+  const raw = store.getSetting(PROFILE_KEYS_SETTING);
+  const out = new Map<string, string>();
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
+    for (const [id, key] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof key === "string" && key.length > 0 && key.length <= 500) out.set(id, key);
+    }
+  } catch {
+    return new Map();
+  }
+  return out;
 }
 
 /**
@@ -452,6 +497,11 @@ export class DesktopCore {
   private readonly skillsDir: string | undefined;
   /** Session-only API key. Memory only — never persisted anywhere. */
   private sessionApiKey: string | null = null;
+  /** Per-profile API keys (v1.7), persisted in the settings DB under
+   * "provider.profileKeys". Entered once per profile and reused for
+   * its scans and runs until replaced or removed. Never logged,
+   * audited, exported, or sent to the renderer. */
+  private profileKeys: Map<string, string>;
   private provider: ModelProvider;
 
   private activeRun: {
@@ -473,6 +523,7 @@ export class DesktopCore {
     const theme = this.store.getSetting("ui.theme");
     this.theme = theme === "light" || theme === "system" ? theme : "dark";
     this.profiles = readProfiles(this.store);
+    this.profileKeys = readProfileKeys(this.store);
     const active = this.store.getSetting("provider.activeProfileId");
     this.activeProfileId = active && this.profiles.some((p) => p.id === active) ? active : null;
     const effort = this.store.getSetting("ui.effort");
@@ -550,8 +601,39 @@ export class DesktopCore {
     }
   }
 
+  /**
+   * The key a run/scan against the LIVE endpoint uses. Precedence
+   * (v1.7): the ACTIVE profile's saved key (it belongs to that
+   * endpoint), then the session key, then the environment key. A
+   * profile without a saved key falls through to the session/env key,
+   * exactly as before profiles had keys.
+   */
   private effectiveApiKey(): string | undefined {
+    if (this.activeProfileId) {
+      const key = this.profileKeys.get(this.activeProfileId);
+      if (key) return key;
+    }
     return this.sessionApiKey ?? this.baseConfig.provider.apiKey;
+  }
+
+  /** Persists the per-profile key map (v1.7). */
+  private saveProfileKeys(): void {
+    this.store.setSetting(
+      PROFILE_KEYS_SETTING,
+      JSON.stringify(Object.fromEntries(this.profileKeys)),
+    );
+  }
+
+  /** Drops saved keys whose profile no longer exists (v1.7). */
+  private pruneProfileKeys(): void {
+    let changed = false;
+    for (const id of [...this.profileKeys.keys()]) {
+      if (!this.profiles.some((p) => p.id === id)) {
+        this.profileKeys.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.saveProfileKeys();
   }
 
   private buildProvider(): ModelProvider {
@@ -1339,18 +1421,45 @@ export class DesktopCore {
     return { models: report.models ?? [], baseUrl: report.baseUrl, isLocal: report.isLocal };
   }
 
+  /** The built-in provider catalog (v1.7) for the Add-provider picker. */
+  listPresets(): IpcProviderPreset[] {
+    return PROVIDER_PRESETS.map((p) => ({ ...p }));
+  }
+
   /**
    * Scans ONE endpoint for its models (v1.2): the same GET /models the
    * connection test makes, against an arbitrary baseUrl, so adding or
    * rescanning a provider profile never requires typing a model name.
-   * The session API key (when set) is used for the scan, exactly as it
-   * would be for runs against that endpoint. A failed scan is a typed
-   * PROVIDER_ERROR — never an empty list pretending success.
+   * Key resolution (v1.7): a key typed into the add form (payload
+   * `apiKey`) wins, then the saved key of the profile being rescanned
+   * (payload `profileId`), then the key in effect for the live
+   * endpoint. A failed scan is a typed PROVIDER_ERROR — never an empty
+   * list pretending success. Payload keys are used for this request
+   * only; persisting one is setProfileApiKey's job.
    */
   async scanProfile(raw: unknown): Promise<ScanProfileData> {
     const rec = asRecord(raw, "provider:scanProfile payload");
     const baseUrl = assertString(rec["baseUrl"], "baseUrl", 2000);
-    const apiKey = this.effectiveApiKey();
+    let apiKey: string | undefined;
+    const rawKey = rec["apiKey"];
+    if (rawKey !== undefined && rawKey !== null) {
+      if (typeof rawKey !== "string") {
+        throw new ForgeError("INVALID_INPUT", "apiKey must be a string.");
+      }
+      const trimmed = rawKey.trim();
+      if (trimmed.length > 500) {
+        throw new ForgeError("INVALID_INPUT", "apiKey is too long (max 500 characters).");
+      }
+      if (trimmed) apiKey = trimmed;
+    }
+    if (!apiKey && rec["profileId"] !== undefined) {
+      const profileId = assertString(rec["profileId"], "profileId", 200);
+      if (!this.profiles.some((p) => p.id === profileId)) {
+        throw new ForgeError("INVALID_INPUT", `Unknown provider profile id: ${profileId}`);
+      }
+      apiKey = this.profileKeys.get(profileId);
+    }
+    apiKey ??= this.effectiveApiKey();
     const provider = new OpenAICompatibleProvider({
       baseUrl,
       model: "",
@@ -1462,6 +1571,8 @@ export class DesktopCore {
       profiles: this.profiles.map((p) => ({
         ...p,
         models: p.models.map((m) => ({ ...m })),
+        // v1.7: whether a key is saved for this profile — never the key.
+        hasApiKey: this.profileKeys.has(p.id),
       })),
       activeProfileId: this.activeProfileId,
       effort: this.effort,
@@ -1535,7 +1646,7 @@ export class DesktopCore {
       if (/api[-_]?key/i.test(key)) {
         throw new ForgeError(
           "INVALID_INPUT",
-          `Refusing to store "${key}": API keys are kept in memory for the session only and are never persisted.`,
+          `Refusing to store "${key}" as a setting: API keys travel only through the dedicated key channels (session key, or a profile's saved key via provider:setProfileApiKey).`,
         );
       }
       if (!SETTING_KEYS.has(key)) {
@@ -1558,7 +1669,7 @@ export class DesktopCore {
     let profilesTouched = false;
     const profilesRaw = patch["provider.profiles"];
     if (profilesRaw !== undefined) {
-      const json = assertString(profilesRaw, "provider.profiles", 100_000);
+      const json = assertString(profilesRaw, "provider.profiles", 1_000_000);
       let parsed: unknown;
       try {
         parsed = JSON.parse(json) as unknown;
@@ -1567,6 +1678,8 @@ export class DesktopCore {
       }
       this.profiles = validateProfiles(parsed);
       this.store.setSetting("provider.profiles", JSON.stringify(this.profiles));
+      // v1.7: a deleted profile takes its saved key with it.
+      this.pruneProfileKeys();
       profilesTouched = true;
     }
     const activeRaw = patch["provider.activeProfileId"];
@@ -1705,6 +1818,39 @@ export class DesktopCore {
     this.sessionApiKey = trimmed ? trimmed : null;
     this.provider = this.buildProvider();
     return { apiKeySet: this.effectiveApiKey() !== undefined };
+  }
+
+  /**
+   * Saves (or, with null/empty, removes) ONE profile's API key (v1.7).
+   * The key is persisted in the local settings database under
+   * "provider.profileKeys" — the user's own machine, like MCP server
+   * env values — and reused for that profile's scans and runs until
+   * replaced or removed (or the provider expires it). It is never
+   * written to logs or audit rows, never included in session exports,
+   * and never sent back to the renderer: the answer is only whether a
+   * key is now set for the profile.
+   */
+  setProfileApiKey(raw: unknown): { profileId: string; apiKeySet: boolean } {
+    const rec = asRecord(raw, "provider:setProfileApiKey payload");
+    const profileId = assertString(rec["profileId"], "profileId", 200);
+    if (!this.profiles.some((p) => p.id === profileId)) {
+      throw new ForgeError("INVALID_INPUT", `Unknown provider profile id: ${profileId}`);
+    }
+    const value = rec["apiKey"];
+    if (value !== null && value !== undefined && typeof value !== "string") {
+      throw new ForgeError("INVALID_INPUT", "apiKey must be a string or null.");
+    }
+    const trimmed = typeof value === "string" ? value.trim() : null;
+    if (trimmed && trimmed.length > 500) {
+      throw new ForgeError("INVALID_INPUT", "apiKey is too long (max 500 characters).");
+    }
+    if (trimmed) this.profileKeys.set(profileId, trimmed);
+    else this.profileKeys.delete(profileId);
+    this.saveProfileKeys();
+    // The live provider is rebuilt so a replaced/removed key on the
+    // ACTIVE profile takes effect on the very next run.
+    if (this.activeProfileId === profileId) this.provider = this.buildProvider();
+    return { profileId, apiKeySet: this.profileKeys.has(profileId) };
   }
 
   // ---- sessions, history, audit ----------------------------------------

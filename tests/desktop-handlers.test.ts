@@ -62,11 +62,13 @@ describe("DesktopCore settings", () => {
     const store = new ForgeStore(":memory:");
     try {
       const core = new DesktopCore({ store, baseConfig: baseConfig(":memory:") });
+      // v1.7 wording: settings:set still refuses key-like keys outright —
+      // keys travel only through the dedicated key channels.
       expect(() => core.setSettings({ "provider.apiKey": "sk-should-not-stick" })).toThrowError(
-        /never persisted/,
+        /dedicated key channels/,
       );
       expect(() => core.setSettings({ apiKey: "sk-should-not-stick" })).toThrowError(
-        /never persisted/,
+        /dedicated key channels/,
       );
       expect(() => core.setSettings({ "ui.fontSize": "15" })).toThrowError(/Unknown settings key/);
       expect(store.getSetting("provider.apiKey")).toBeNull();
@@ -225,6 +227,8 @@ describe("DesktopCore provider profiles", () => {
     { id: "p1", name: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1", model: "qwen-test" },
     { id: "p2", name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "llama-test" },
   ];
+  // v1.7: the settings view annotates each profile with hasApiKey
+  // (false here — no keys saved); the stored shape is unchanged.
   const migrated = [
     {
       id: "p1",
@@ -232,6 +236,7 @@ describe("DesktopCore provider profiles", () => {
       baseUrl: "http://127.0.0.1:1234/v1",
       models: [{ id: "qwen-test", enabled: true }],
       scannedAt: null,
+      hasApiKey: false,
     },
     {
       id: "p2",
@@ -239,6 +244,7 @@ describe("DesktopCore provider profiles", () => {
       baseUrl: "http://127.0.0.1:11434/v1",
       models: [{ id: "llama-test", enabled: true }],
       scannedAt: null,
+      hasApiKey: false,
     },
   ];
 

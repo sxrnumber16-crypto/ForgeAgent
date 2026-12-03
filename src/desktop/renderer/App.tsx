@@ -977,6 +977,19 @@ export function App() {
     return null;
   };
 
+  /** v1.7: save/remove one profile's API key, then refresh the view so
+   * the profile's masked "API key saved" state is current. */
+  const handleSetProfileApiKey = async (
+    profileId: string,
+    apiKey: string | null,
+  ): Promise<string | null> => {
+    const res = await forge.setProfileApiKey(profileId, apiKey);
+    if (!res.ok) return res.error.message;
+    const s = await forge.getSettings();
+    if (s.ok) setSettings(s.data);
+    return null;
+  };
+
   const handleTheme = async (theme: ThemeName) => {
     const res = await forge.setSettings({ "ui.theme": theme });
     if (res.ok) setSettings(res.data);
@@ -1134,7 +1147,9 @@ export function App() {
             onSave={handleSaveSettings}
             onSetApiKey={handleSetApiKey}
             onTest={() => forge.testProvider()}
-            onScanProfile={(url) => forge.scanProfile(url)}
+            onScanProfile={(url, opts) => forge.scanProfile(url, opts)}
+            onListPresets={() => forge.listPresets()}
+            onSetProfileApiKey={handleSetProfileApiKey}
             onListSkills={() => forge.listSkills()}
             onListCommands={() => forge.listCommands()}
             onMcpStatus={() => forge.mcpStatus()}

@@ -1683,6 +1683,50 @@ input[type="checkbox"].switch {
   font-weight: 600;
 }
 
+/* v1.7: built-in provider picker in the add-provider form */
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 264px;
+  overflow-y: auto;
+  margin: 6px 0 10px;
+  padding: 2px;
+}
+.preset-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  width: 100%;
+  /* Rows carry 2–3 lines (name, URL, note) — the global button
+   * height (32px, single-line controls) must not apply. */
+  height: auto;
+}
+.preset-row:hover {
+  border-color: var(--border-strong);
+}
+.preset-row.selected {
+  border-color: var(--accent, #d97706);
+  box-shadow: 0 0 0 1px var(--accent, #d97706) inset;
+}
+.preset-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.preset-name {
+  font-weight: 500;
+}
+
 /* ---- misc -------------------------------------------------------------- */
 
 .empty {

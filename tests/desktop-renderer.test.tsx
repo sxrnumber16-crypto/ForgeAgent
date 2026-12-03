@@ -150,6 +150,8 @@ const fakeForge: ForgeApi = {
   getSettings: async () => ok(settings),
   setSettings: async () => ok(settings),
   setSessionApiKey: async () => ok({ apiKeySet: true }),
+  listPresets: async () => ok([]),
+  setProfileApiKey: async (profileId: string) => ok({ profileId, apiKeySet: true }),
   // v1.6 bridge additions (tabs/undo/worktree/export stubs).
   newSession: async () => ok({ sessionId: "sess-new" }),
   undoState: async () => ok({ available: false }),
@@ -290,7 +292,7 @@ describe("desktop renderer (fake bridge)", () => {
     });
   });
 
-  it("full-screen Settings shows the provider fields, the session-only key note, and the safety facts", async () => {
+  it("full-screen Settings shows the provider fields, the key notes, and the safety facts", async () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     fireEvent.click(await screen.findByRole("button", { name: "Providers" }));
@@ -304,9 +306,12 @@ describe("desktop renderer (fake bridge)", () => {
     expect(screen.getByLabelText("Profile name")).toBeTruthy();
     expect(screen.queryByLabelText("Model")).toBeNull();
     expect(screen.queryByLabelText("Profile model")).toBeNull();
-    const key = screen.getByLabelText(/API key/) as HTMLInputElement;
+    const key = screen.getByLabelText(/API key for the direct endpoint/) as HTMLInputElement;
     expect(key.type).toBe("password");
-    expect(screen.getByText(/never written to disk/)).toBeTruthy();
+    // v1.7 copy: the session key stays memory-only, while a key saved on
+    // a profile is stored in the local database — the page says both.
+    expect(screen.getByText(/gone when the app exits/)).toBeTruthy();
+    expect(screen.getByText(/stored in the local database instead/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Safety" }));

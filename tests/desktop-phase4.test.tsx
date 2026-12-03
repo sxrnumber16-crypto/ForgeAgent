@@ -105,6 +105,8 @@ const fakeForge: ForgeApi = {
   getSettings: async () => ok(settings),
   setSettings: async () => ok(settings),
   setSessionApiKey: async () => ok({ apiKeySet: true }),
+  listPresets: async () => ok([]),
+  setProfileApiKey: async (profileId: string) => ok({ profileId, apiKeySet: true }),
   listSessions: async () => ok([]),
   getSession: async () => ({
     ok: false as const,

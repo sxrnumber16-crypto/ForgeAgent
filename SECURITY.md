@@ -63,10 +63,12 @@ behave.
 - **No silent cloud.** The provider adapter talks only to the configured
   base URL. Local vs remote is classified and displayed. No fallback path to
   any remote endpoint exists in the code.
-- **Secrets hygiene.** API keys come from the environment, are never logged,
-  never written to the audit DB, and are redacted if they appear in an error
-  message from a server. The repository contains no credentials; `.gitignore`
-  excludes `.env` and `*.sqlite`.
+- **Secrets hygiene.** API keys come from the environment or — since
+  v1.7 — from a profile's saved key in the settings store; either way
+  they are never logged, never written to audit events, and are
+  redacted if they appear in an error message from a server. The
+  repository contains no credentials; `.gitignore` excludes `.env`
+  and `*.sqlite`.
 - **Auditability.** Every tool call, approval, and denial writes an
   `audit_events` row (tool, ok/failed, bounded secret-free summary).
 
@@ -212,11 +214,20 @@ base-uri 'none'` via response headers (and a matching meta tag in the
   resolves solely from an explicit Approve/Reject click. Window close,
   run cancellation, a missing renderer, or a broken push channel all
   resolve **deny** — there is no timeout-approve and no default-allow path.
-- **API keys in the desktop app.** A key entered in Settings is held only
-  in main-process memory for the session. It is never written to SQLite
-  (the settings handler refuses any key-like settings key outright),
-  never logged, never audited, and never sent back to the renderer — the
-  UI learns only "a key is set / not set". It is gone when the app exits.
+- **API keys in the desktop app.** Two kinds, kept apart. The session
+  key is held only in main-process memory: never written to SQLite,
+  never logged, never audited, never sent back to the renderer, and
+  gone when the app exits. A **profile key** (v1.7) is persisted on
+  purpose — in the local SQLite settings database, in its own entry,
+  exactly like MCP server env values — so the provider it belongs to
+  keeps working until the user replaces or removes it. Both kinds
+  travel only through dedicated IPC channels: the settings handler
+  refuses any key-like settings key outright, profile records refuse
+  an `apiKey` field, and the renderer only ever learns "a key is
+  saved / not saved" per profile — never a key value. Keys are never
+  written to audit events, logs, session exports, or the system
+  prompt, and the provider adapter redacts its key from its own error
+  messages. See the v1.7 section below.
 - **Same core, same rules.** The desktop main process wires the identical
   config → store → workspace → agent stack as the CLI; sandbox, secret
   exclusion, and approval gating are the core's, not re-implemented in
@@ -404,10 +415,35 @@ remain**, both reviewed and decided:
   workspace-local binary so nothing is downloaded. Its failure is
   non-fatal by design and is reported, never hidden.
 
+## v1.7 additions (provider catalog, per-profile saved keys)
+
+- **The provider catalog is data, not a whitelist.** The built-in
+  presets (23 providers with baked-in OpenAI-compatible base URLs)
+  only prefill the add-provider form; the base URL stays editable, a
+  Custom provider takes any endpoint, and ForgeAgent still talks only
+  to the endpoint the user picked — no preset is contacted until the
+  user adds it and runs or scans against it.
+- **Profile API keys live in the settings store.** A key saved on a
+  profile is stored in the local SQLite settings database under its
+  own entry (`provider.profileKeys`, keyed by profile id) — the user's
+  own DB on their own machine, the same treatment as MCP server `env`
+  values since v1.5. Treat the settings DB as sensitive if you save
+  real keys. Deleting a profile deletes its key. The OS credential
+  store remains unused (see below), so keys are stored unencrypted at
+  rest in that DB — the same posture as the MCP env values, stated
+  plainly rather than dressed up.
+- **Keys never cross back.** The settings view carries only a
+  per-profile `hasApiKey` boolean; the raw key is never sent to the
+  renderer, never appears in the profiles list itself (profile records
+  refuse an `apiKey` field), and is used only as the `Authorization:
+  Bearer` header of that profile's model scans and chat runs.
+
 ## Not yet implemented (explicitly, not silently)
 
 - OS credential-store storage for API keys — deferred (plan §10); keys are
-  environment-only in M1–M3, and session-memory-only in the M4 desktop app.
+  environment-only in M1–M3, session-memory-only in the M4 desktop app,
+  and — since v1.7, by the owner's explicit direction — stored in the
+  local settings database per provider profile (see the v1.7 section).
 - Full `.gitignore` parsing — M2 uses the fixed exclusion list above.
 
 Implemented since: approving a _specific external path_ (the PRD escape

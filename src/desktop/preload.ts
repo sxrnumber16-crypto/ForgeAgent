@@ -54,7 +54,15 @@ const api: ForgeApi = {
     ipcRenderer.invoke(IPC.approvalRespond, { approvalId, approved }),
   testProvider: () => ipcRenderer.invoke(IPC.providerTest),
   listModels: () => ipcRenderer.invoke(IPC.providerListModels),
-  scanProfile: (baseUrl) => ipcRenderer.invoke(IPC.providerScanProfile, { baseUrl }),
+  scanProfile: (baseUrl, opts) =>
+    ipcRenderer.invoke(IPC.providerScanProfile, {
+      baseUrl,
+      ...(opts?.apiKey ? { apiKey: opts.apiKey } : {}),
+      ...(opts?.profileId ? { profileId: opts.profileId } : {}),
+    }),
+  listPresets: () => ipcRenderer.invoke(IPC.providerListPresets),
+  setProfileApiKey: (profileId, apiKey) =>
+    ipcRenderer.invoke(IPC.providerSetProfileApiKey, { profileId, apiKey }),
   listSkills: () => ipcRenderer.invoke(IPC.skillsList),
   listCommands: () => ipcRenderer.invoke(IPC.commandsList),
   mcpStatus: () => ipcRenderer.invoke(IPC.mcpStatus),

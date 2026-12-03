@@ -38,6 +38,12 @@
  * actions; ?state=tabs clicks "New tab" so two session tabs are open;
  * ?state=undo clicks Undo so the destructive-restore confirmation
  * card is visible. History rows carry Export .md / Export .json.
+ *
+ * v1.7 states: the Providers page carries the real built-in provider
+ * catalog (listPresets serves src/providers/catalog.ts verbatim) and a
+ * third profile created from the OpenAI preset with a saved API key
+ * (hasApiKey — the mock never holds a key value), so the picker, the
+ * prefilled add form, and the masked key state all screenshot as-is.
  */
 import type {
   AgentDonePush,
@@ -53,6 +59,7 @@ import type {
   SessionDetail,
   SettingsView,
 } from "../src/desktop/shared/ipc-types";
+import { PROVIDER_PRESETS } from "../src/providers/catalog";
 
 const ok = <T,>(data: T): IpcResult<T> => ({ ok: true, data });
 const err = (code: string, message: string): IpcResult<never> => ({
@@ -129,6 +136,21 @@ const settings: SettingsView = {
       ],
       scannedAt: "2026-12-01T21:35:00.000Z",
       contextWindow: 65536,
+    },
+    {
+      id: "p3",
+      name: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+      presetId: "openai",
+      hasApiKey: true,
+      models: [
+        { id: "gpt-5.1", enabled: true },
+        { id: "gpt-5.1-mini", enabled: true },
+        { id: "gpt-4.1", enabled: true },
+        { id: "o3", enabled: false },
+      ],
+      scannedAt: "2026-12-03T08:12:00.000Z",
+      contextWindow: 400000,
     },
   ],
   activeProfileId: "p1",
@@ -821,8 +843,18 @@ const mockForge: ForgeApi = {
       isLocal: /^(https?:\/\/)?(127\.|localhost|\[::1\])/.test(baseUrl),
       models: baseUrl.includes("11434")
         ? ["llama-3.1-8b", "phi-4-14b", "qwen2.5-coder-7b"]
-        : MODEL_IDS,
+        : baseUrl.includes("api.openai.com")
+          ? ["gpt-5.1", "gpt-5.1-mini", "gpt-4.1", "o3"]
+          : MODEL_IDS,
     }),
+  listPresets: async () => ok(PROVIDER_PRESETS.map((p) => ({ ...p }))),
+  setProfileApiKey: async (profileId: string, apiKey: string | null) => {
+    const profile = settings.profiles.find((p) => p.id === profileId);
+    if (!profile) return err("INVALID_INPUT", `Unknown provider profile id: ${profileId}`);
+    // The mock tracks only the masked state — never a key value.
+    profile.hasApiKey = apiKey !== null && apiKey.trim() !== "";
+    return ok({ profileId, apiKeySet: profile.hasApiKey });
+  },
   listCommands: async () =>
     ok([
       {
@@ -976,7 +1008,7 @@ const mockForge: ForgeApi = {
   },
   appInfo: async () =>
     ok({
-      version: "1.6.0",
+      version: "1.7.0",
       dbPath: "C:\\Users\\salman\\.forgeagent\\forgeagent.sqlite",
       platform: "win32",
       skillsDir: "C:\\Program Files\\ForgeAgent\\resources\\skills",

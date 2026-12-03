@@ -2,6 +2,38 @@
 
 User-visible changes to ForgeAgent.
 
+## [1.7.0] — 2026-12-03 — Built-in provider catalog
+
+- **Pick a provider, type the key once, done.** Settings → Providers
+  now opens with a built-in catalog of 23 providers — OpenAI,
+  Anthropic (Claude), Google Gemini, OpenRouter, Groq, DeepSeek,
+  Mistral, xAI (Grok), Together, Fireworks, Perplexity, Cohere,
+  NVIDIA NIM, Cerebras, SambaNova, Moonshot (Kimi), Alibaba Qwen,
+  DeepInfra, Z.ai (GLM), Novita, Hyperbolic, plus local LM Studio and
+  Ollama — each with its OpenAI-compatible base URL baked in (still
+  editable, for proxies and regional endpoints). Cloud providers ask
+  only for the API key; local ones ask for nothing. A **Custom
+  provider** option keeps the free-form flow (your own name + base
+  URL + optional key).
+- **Profile API keys are saved and reused.** A key entered on a
+  profile is stored in the app's local settings database (its own
+  entry, like MCP server env values) and authenticates that profile's
+  model scans, rescans, and chat runs until you replace it, remove it,
+  or the provider expires it — no re-typing, ever. The UI shows only
+  "API key saved" (never the key), profiles carry Replace/Remove key
+  actions, and deleting a profile deletes its key. Keys never appear
+  in audit events, logs, session exports, or the system prompt. The
+  old session-only key remains as the memory-only fallback for the
+  direct endpoint.
+- **Scans return ALL models.** The per-profile model cap rose from
+  200 to 1000, so large catalogs (OpenRouter lists several hundred)
+  are no longer truncated; per-model enable switches and
+  merge-on-rescan semantics are unchanged.
+- Honest edges, unchanged: providers that expose no model-list
+  endpoint (Perplexity, SambaNova, Qwen may not) fail their scan with
+  a typed error instead of a fake list; Anthropic and Gemini are
+  reached through their official OpenAI-compatibility layers.
+
 ## [1.6.2] — 2026-12-03 — Windows test fix
 
 - **Test-only fix:** the v1.6 worktree test's fixture repo now pins

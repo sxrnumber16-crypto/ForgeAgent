@@ -53,15 +53,19 @@ endpoint that **you** run. The two supported local servers:
 
 ### Point ForgeAgent at the server
 
-- **Desktop app:** open **Settings → Model**. Set the endpoint URL
-  (LM Studio default is already filled in; for Ollama use
-  `http://127.0.0.1:11434/v1`), set the **model id**, optionally enter an
-  API key (local servers usually don't need one; a key you type here is
-  kept only in memory for this session and is never saved — see
-  `SECURITY.md`), then click **Test connection**. A real test runs
-  against the endpoint and reports success/failure, whether the endpoint
-  is local or remote, and the models it lists. Tool-calling support is
-  reported as _unknown_ — it cannot be probed reliably in advance.
+- **Desktop app:** open **Settings → Providers** and add a provider.
+  Since v1.7 the usual providers are built in — pick one (OpenAI,
+  Anthropic, Gemini, OpenRouter, Groq, LM Studio, Ollama, and more),
+  and its base URL is already filled in; for a cloud provider you type
+  only its **API key**. The key is saved in the app's local database
+  and reused for that provider until you replace or remove it (see
+  `SECURITY.md`); local servers need no key. Adding the provider scans
+  **all** of its models automatically — enable the ones you want under
+  **Settings → Models** or pick from the composer. **Test connection**
+  runs a real test against the endpoint and reports success/failure,
+  whether the endpoint is local or remote, and the models it lists.
+  Tool-calling support is reported as _unknown_ — it cannot be probed
+  reliably in advance.
 - **CLI:** set the environment variables and run the same real test:
   ```powershell
   $env:FORGEAGENT_PROVIDER_URL = "http://127.0.0.1:1234/v1"
@@ -111,7 +115,9 @@ npm run dist:win         # Windows NSIS installer → release/ (run on Windows; 
 CLI examples are in `README.md`. Sessions and the audit trail live in
 SQLite at `~/.forgeagent/forgeagent.sqlite` (override with `--db <path>`
 or the `FORGEAGENT_DB` environment variable). The database stores
-metadata only — never file contents or API keys. History can be cleared
+metadata and settings — never file contents; the one secret it can
+hold is a provider API key you chose to save on a profile (v1.7).
+History can be cleared
 from the desktop app's History view (Clear history) — that deletes all
 stored sessions and audit events; settings are kept.
 

@@ -88,7 +88,9 @@ describe("DesktopCore v1.2: provider scan + scanned-model profiles", () => {
     const store = new ForgeStore(":memory:");
     try {
       const core = new DesktopCore({ store, baseConfig: baseConfig(":memory:") });
-      const tooMany = Array.from({ length: 201 }, (_, i) => ({ id: `m${i}`, enabled: true }));
+      // v1.7 raised the cap from 200 to 1000 so a scan keeps EVERY model
+      // a large catalog (e.g. OpenRouter) reports; the cap still exists.
+      const tooMany = Array.from({ length: 1001 }, (_, i) => ({ id: `m${i}`, enabled: true }));
       expect(() =>
         core.setSettings({
           "provider.profiles": JSON.stringify([
@@ -101,7 +103,7 @@ describe("DesktopCore v1.2: provider scan + scanned-model profiles", () => {
             },
           ]),
         }),
-      ).toThrowError(/200/);
+      ).toThrowError(/1000/);
       expect(() =>
         core.setSettings({
           "provider.profiles": JSON.stringify([

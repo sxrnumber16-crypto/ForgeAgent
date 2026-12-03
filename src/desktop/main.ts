@@ -68,6 +68,8 @@ function registerIpc(c: DesktopCore): void {
   handle(IPC.providerTest, () => c.testProvider());
   handle(IPC.providerListModels, () => c.listModels());
   handle(IPC.providerScanProfile, (p) => c.scanProfile(p));
+  handle(IPC.providerListPresets, () => c.listPresets());
+  handle(IPC.providerSetProfileApiKey, (p) => c.setProfileApiKey(p));
   handle(IPC.skillsList, () => c.listSkills());
   handle(IPC.appInfo, () => c.appInfo());
   handle(IPC.settingsGet, () => c.getSettings());

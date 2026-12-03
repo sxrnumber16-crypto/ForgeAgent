@@ -8,10 +8,11 @@ your explicit approval first. Local AI models (OpenAI-compatible endpoints
 such as LM Studio or Ollama) are the default — your code is never silently
 sent to a cloud provider.
 
-**Status: v1.2.0** (v1.1.0 + provider model auto-scan with per-model
-enable/disable, in-session model switching with a reasoning-effort
-control, the smart approval policy with a Strict mode escape hatch, and
-10 built-in development skills). All five milestones implemented and tested:
+**Status: v1.7.0** (v1.2.0 + AGENTS.md instructions, context meter with
+auto-compaction, Plan mode, diagnostics with post-edit repair, MCP
+client, subagents, per-turn undo, session tabs and worktrees — and the
+built-in provider catalog: 23 providers with baked-in base URLs, where
+adding one takes only an API key and every model is auto-scanned). All five milestones implemented and tested:
 Foundation, CLI vertical slice, command runner + checkpoints + repair
 loop, the Electron + React desktop app, and Milestone 5 (adversarial
 security hardening, dependency review, Windows packaging, PRD
@@ -153,6 +154,48 @@ Notes:
 - A remote endpoint can be configured the same way, but ForgeAgent labels it
   **remote** in its output, and it is only ever used if _you_ configured it.
   There is no automatic fallback from local to remote.
+
+## Providers in the desktop app (v1.7)
+
+Settings → Providers starts from a built-in catalog — the base URL is
+already filled in, so adding a provider takes **only its API key**.
+The key is saved once (in the app's local database, on your machine)
+and reused for that provider's scans and runs until you replace or
+remove it; adding or rescanning a provider lists **all** the models
+its endpoint reports, each with its own on/off switch. Anything not
+listed can be added as a **Custom provider** (your own name, base URL,
+and optional key).
+
+| Provider | Base URL | Key |
+| --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | required |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` | required |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | required |
+| OpenRouter | `https://openrouter.ai/api/v1` | required |
+| Groq | `https://api.groq.com/openai/v1` | required |
+| DeepSeek | `https://api.deepseek.com/v1` | required |
+| Mistral AI | `https://api.mistral.ai/v1` | required |
+| xAI (Grok) | `https://api.x.ai/v1` | required |
+| Together AI | `https://api.together.xyz/v1` | required |
+| Fireworks AI | `https://api.fireworks.ai/inference/v1` | required |
+| Perplexity | `https://api.perplexity.ai` | required |
+| Cohere | `https://api.cohere.ai/compatibility/v1` | required |
+| NVIDIA NIM | `https://integrate.api.nvidia.com/v1` | required |
+| Cerebras | `https://api.cerebras.ai/v1` | required |
+| SambaNova | `https://api.sambanova.ai/v1` | required |
+| Moonshot (Kimi) | `https://api.moonshot.ai/v1` | required |
+| Alibaba Qwen (DashScope) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | required |
+| DeepInfra | `https://api.deepinfra.com/v1/openai` | required |
+| Z.ai (GLM) | `https://api.z.ai/api/paas/v4` | required |
+| Novita AI | `https://api.novita.ai/openai` | required |
+| Hyperbolic | `https://api.hyperbolic.xyz/v1` | required |
+| LM Studio (local) | `http://localhost:1234/v1` | none |
+| Ollama (local) | `http://localhost:11434/v1` | none |
+
+Notes: Anthropic and Gemini are reached through their official
+OpenAI-compatibility layers. A few providers (Perplexity, SambaNova,
+Qwen) may not expose a model-list endpoint — if a scan fails,
+ForgeAgent reports that honestly instead of inventing a list.
 
 ## Commands, approval, and checkpoints
 
@@ -467,12 +510,16 @@ What each part of the window does:
   are core behaviour, not UI preferences. The theme (dark/light) is
   switched in the window header and persisted.
 
-**API key handling:** a key entered in Settings is sent to the main
-process and kept **only in memory for that session** — it is never
-written to SQLite, logs, or audit events, it is never echoed back to the
-UI (the UI only shows whether a key is set), and it is gone when the app
-exits. A key from the `FORGEAGENT_API_KEY` environment variable works the
-same way it does for the CLI.
+**API key handling:** a key saved on a provider profile is stored in
+the app's **local SQLite settings database** (your machine only, like
+MCP server env values) and reused for that provider's scans and runs
+until you replace or remove it — enter it once and it keeps working.
+The separate session key for the direct endpoint is kept **only in
+memory** and is gone when the app exits. Either way, a key is never
+written to logs or audit events, never included in session exports,
+and never echoed back to the UI — the UI only shows whether a key is
+saved. A key from the `FORGEAGENT_API_KEY` environment variable works
+the same way it does for the CLI.
 
 ## What's not here yet (honest list)
 
