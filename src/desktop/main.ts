@@ -1,10 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
-import { dirname, join } from "node:path";
+import { app, BrowserWindow, dialog, ipcMain, Notification, session } from "electron";
+import { writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../shared/config.js";
-import { toForgeError } from "../shared/errors.js";
+import { ForgeError, toForgeError } from "../shared/errors.js";
 import { ForgeStore } from "../storage/db.js";
 import { DesktopCore } from "./handlers.js";
+import { NotificationGate } from "./notifications.js";
 import { IPC, type IpcResult } from "./shared/ipc-types.js";
 
 /**
@@ -76,6 +78,43 @@ function registerIpc(c: DesktopCore): void {
   handle(IPC.historyClear, () => c.clearHistory());
   handle(IPC.auditList, (p) => c.listAudit(p));
   handle(IPC.checkpointCreate, () => c.createCheckpoint());
+  handle(IPC.filesListAll, () => c.listAllFiles());
+  handle(IPC.agentCompact, () => c.compactNow());
+  handle(IPC.questionRespond, (p) => c.respondQuestion(p));
+  handle(IPC.sessionsResume, (p) => c.resumeSession(p));
+  handle(IPC.agentSetMode, (p) => c.setMode(p));
+  handle(IPC.commandsList, () => c.listCommands());
+  handle(IPC.mcpStatus, () => c.mcpStatus());
+  handle(IPC.mcpRestart, (p) => c.restartMcpServer(p));
+  handle(IPC.sessionsNew, () => c.newSession());
+  handle(IPC.checkpointUndoState, () => c.undoState());
+  handle(IPC.checkpointUndo, () => c.undoLastTurn());
+  handle(IPC.workspaceWorktree, (p) => c.createWorktree(p));
+  handle(IPC.workspaceOpenInVsCode, () => c.openInVsCode());
+  handle(IPC.sessionsExport, (p) => c.exportSession(p));
+  // The save dialog lives here (like the folder picker): the core
+  // renders the export content, the user picks where it goes, and the
+  // file is written to exactly that path — nowhere else.
+  handle(IPC.exportSave, async (p) => {
+    const rec = (p ?? {}) as { defaultName?: unknown; content?: unknown };
+    if (
+      typeof rec.defaultName !== "string" ||
+      rec.defaultName.length === 0 ||
+      typeof rec.content !== "string"
+    ) {
+      throw new ForgeError("INVALID_INPUT", "export:save needs a file name and text content.");
+    }
+    const result = await dialog.showSaveDialog({
+      defaultPath: basename(rec.defaultName),
+      filters: [
+        { name: "Markdown", extensions: ["md"] },
+        { name: "JSON", extensions: ["json"] },
+      ],
+    });
+    if (result.canceled || !result.filePath) return { saved: false };
+    await writeFile(result.filePath, rec.content, "utf8");
+    return { saved: true, path: result.filePath };
+  });
 }
 
 function installCsp(): void {
@@ -154,11 +193,33 @@ app
     const skillsDir = app.isPackaged
       ? join(process.resourcesPath, "skills")
       : join(app.getAppPath(), "skills");
+    // System notifications (v1.6): shown only when the toggle is on
+    // (the core checks it before calling) AND the window is unfocused
+    // (the gate checks that here); clicking one focuses the window.
+    const gate = new NotificationGate({
+      isEnabled: () => true, // the core already applied the user's toggle
+      isFocused: () => (win ? win.isFocused() : false),
+      show: (req, onClick) => {
+        if (!Notification.isSupported()) return;
+        const n = new Notification({ title: req.title, body: req.body });
+        n.on("click", onClick);
+        n.show();
+      },
+      focusWindow: () => {
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      },
+    });
     core = new DesktopCore({
       store,
       baseConfig: config,
       appInfo: { version: app.getVersion(), platform: process.platform },
       skillsDir,
+      notify: (req) => {
+        gate.notify(req);
+      },
     });
     registerIpc(core);
     installCsp();

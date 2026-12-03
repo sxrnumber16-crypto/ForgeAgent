@@ -1285,13 +1285,75 @@ input[type="checkbox"].switch {
   border-radius: 10px;
   padding: 9px 11px;
   margin-bottom: 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
 }
 .session-item button {
-  width: 100%;
   height: auto;
+}
+.session-item > button:first-child {
+  width: 100%;
 }
 .session-item button:hover:not(:disabled) {
   background: transparent;
+}
+.session-item .small-btn {
+  flex: none;
+  width: auto;
+}
+
+/* ---- v1.4: Plan/Build toggle, plan-ready bar, resume rows -------------- */
+
+.mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  flex: none;
+}
+.mode-toggle button {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.mode-toggle button.mode-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.plan-ready {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.plan-ready .small {
+  flex: 1;
+}
+.session-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-row-wrap .session-row {
+  flex: 1;
+  width: auto;
+}
+.resume-btn {
+  flex: none;
+  opacity: 0;
+}
+.session-row-wrap:hover .resume-btn,
+.session-row-wrap:focus-within .resume-btn {
+  opacity: 1;
 }
 
 /* ---- badges ------------------------------------------------------------ */
@@ -1660,3 +1722,49 @@ input[type="checkbox"].switch {
   color: var(--faint);
   margin: 16px 0 8px;
 }
+
+/* v1.3: instructions, plan card, question card, context meter, mentions */
+.instructions-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px; font-size: 12px; }
+.instructions-panel { margin-bottom: 12px; }
+.plan-card, .question-card { border: 1px solid var(--border, #333); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.plan-head { display: flex; gap: 8px; align-items: center; }
+.plan-head h3 { margin: 0; font-size: 14px; }
+.plan-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.plan-item { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+.plan-item.done { opacity: 0.65; text-decoration: line-through; }
+.plan-item.in_progress { font-weight: 600; }
+.plan-box { width: 16px; height: 16px; border: 1px solid var(--border, #555); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none; }
+.question-options { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.question-freetext { display: flex; gap: 8px; margin: 8px 0; }
+.question-freetext input { flex: 1; }
+.attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
+.attachment-chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border, #444); border-radius: 999px; padding: 2px 6px 2px 10px; font-size: 12px; }
+.attachment-chip button { border: none; background: none; cursor: pointer; font-size: 14px; line-height: 1; }
+.mention-picker { display: flex; flex-direction: column; border: 1px solid var(--border, #444); border-radius: 8px; overflow: hidden; margin: 6px 0; }
+.mention-item { text-align: left; padding: 6px 10px; background: none; border: none; cursor: pointer; font-size: 12px; }
+.mention-item:hover { background: var(--surface-muted, rgba(127,127,127,0.15)); }
+.context-meter { display: inline-flex; gap: 8px; align-items: center; }
+.context-bar { width: 70px; height: 6px; border-radius: 3px; background: var(--surface-muted, rgba(127,127,127,0.25)); overflow: hidden; display: inline-block; }
+.context-fill { display: block; height: 100%; background: var(--accent, #4c9aff); }
+.context-fill.high { background: #e5534b; }
+
+/* v1.5: nested subagent steps in Activity */
+.activity-children { margin-top: 4px; }
+.activity-children ul { margin: 4px 0 2px; padding-left: 18px; }
+.activity-children li { margin: 1px 0; }
+
+/* v1.6: session tabs, workspace actions, undo confirmation */
+.session-tabs { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border, #333); flex-wrap: wrap; }
+.session-tab-strip { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.session-tab { position: relative; display: inline-flex; align-items: center; border: 1px solid var(--border, #444); border-radius: 8px; padding: 2px 4px; }
+.session-tab.active { border-color: var(--accent, #4c9aff); background: var(--surface-muted, rgba(127,127,127,0.12)); }
+.session-tab-main { background: none; border: none; cursor: pointer; font-size: 12px; padding: 2px 4px; color: inherit; }
+.session-tab-main:disabled { opacity: 0.5; cursor: not-allowed; }
+.session-tab-icon { background: none; border: none; cursor: pointer; font-size: 13px; line-height: 1; padding: 2px 4px; color: inherit; }
+.session-tab-new { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
+.session-tab-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; display: flex; flex-direction: column; min-width: 180px; border: 1px solid var(--border, #444); border-radius: 8px; background: var(--surface, #1c1c1c); padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }
+.session-tab-menu button { text-align: left; background: none; border: none; cursor: pointer; padding: 6px 8px; font-size: 12px; color: inherit; border-radius: 6px; }
+.session-tab-menu button:hover { background: var(--surface-muted, rgba(127,127,127,0.15)); }
+.workspace-actions { display: inline-flex; gap: 6px; align-items: center; }
+.workspace-actions button { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; }
+.undo-confirm { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 10px; padding: 10px 12px; border: 1px solid #e5534b; border-radius: 10px; font-size: 13px; }

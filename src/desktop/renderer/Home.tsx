@@ -62,12 +62,19 @@ export function Home({
   onOpenFolder,
   onOpenProject,
   onOpenSettings,
+  onResume,
+  onWorktree,
 }: {
   recents: RecentWorkspace[];
   sessions: IpcSessionInfo[];
   onOpenFolder: () => void;
   onOpenProject: (root: string) => void;
   onOpenSettings: () => void;
+  /** Resume a stored session with its conversation (v1.4). */
+  onResume: (id: string) => void;
+  /** Open a git worktree copy of the project (v1.6). Non-git projects
+   * surface the core's honest error as a notice. */
+  onWorktree: (root: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -144,6 +151,15 @@ export function Home({
                       <IconPlus size={13} />
                       New session
                     </button>
+                    <button
+                      type="button"
+                      className="ghost small-btn worktree-btn"
+                      onClick={() => onWorktree(p.root)}
+                      aria-label={`Open worktree copy of ${p.name}`}
+                      title="Create a git worktree copy of this project (sibling folder, new forge/ branch) and open it — git projects only"
+                    >
+                      Worktree
+                    </button>
                   </div>
                 ))
               )}
@@ -179,15 +195,29 @@ export function Home({
                     </>
                   );
                   return s.workspaceRoot ? (
-                    <button
-                      key={s.id}
-                      type="button"
-                      className="session-row"
-                      onClick={() => onOpenProject(s.workspaceRoot as string)}
-                      aria-label={`Open workspace of session from ${s.createdAt}`}
-                    >
-                      {inner}
-                    </button>
+                    <div key={s.id} className="session-row-wrap">
+                      <button
+                        type="button"
+                        className="session-row"
+                        onClick={() => onOpenProject(s.workspaceRoot as string)}
+                        aria-label={`Open workspace of session from ${s.createdAt}`}
+                      >
+                        {inner}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost small-btn resume-btn"
+                        onClick={() => onResume(s.id)}
+                        aria-label={`Resume session from ${s.createdAt}`}
+                        title={
+                          s.hasMessages
+                            ? "Resume: restore this session's stored conversation"
+                            : "Resume: no stored conversation (audit history only)"
+                        }
+                      >
+                        Resume
+                      </button>
+                    </div>
                   ) : (
                     <div key={s.id} className="session-row static">
                       {inner}

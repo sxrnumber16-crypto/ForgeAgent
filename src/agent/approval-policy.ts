@@ -143,6 +143,47 @@ export function commandApprovalPolicy(input: {
 }
 
 /**
+ * Decides whether a NETWORK-category tool call (web_fetch / web_search,
+ * v1.4) needs an explicit approval. Network access leaves the machine,
+ * so under the smart policy it asks — like installs and publishing.
+ * Strict mode asks too (it asks for everything gated); the reason text
+ * differs so the audit trail stays honest about which rule fired.
+ */
+export function networkApprovalPolicy(input: { strict: boolean }): PolicyOutcome {
+  if (input.strict) {
+    return { needsApproval: true, reasons: ["strict mode: network access asks"] };
+  }
+  return {
+    needsApproval: true,
+    reasons: ["network category: web access asks under the smart approval policy"],
+  };
+}
+
+/**
+ * Decides whether an MCP tool call (v1.5, category "mcp") needs an
+ * explicit approval. MCP servers are third-party processes the user
+ * configured; their tools can do anything the server implements, so
+ * calls ask by default — like the network category. A server the user
+ * marked "Trusted" in Settings → MCP is auto-approved. Strict mode
+ * asks for every MCP call, trusted or not (it asks for everything).
+ */
+export function mcpApprovalPolicy(input: { trusted: boolean; strict: boolean }): PolicyOutcome {
+  if (input.strict) {
+    return { needsApproval: true, reasons: ["strict mode: every MCP tool call asks"] };
+  }
+  if (input.trusted) {
+    return {
+      needsApproval: false,
+      reasons: ["mcp category: server is marked Trusted by the user"],
+    };
+  }
+  return {
+    needsApproval: true,
+    reasons: ["mcp category: MCP tool calls ask unless the server is marked Trusted"],
+  };
+}
+
+/**
  * Decides whether applying a file edit needs an explicit approval.
  * In-workspace edits are auto under the smart policy; edits to a path
  * outside the workspace were already granted (or denied) by the

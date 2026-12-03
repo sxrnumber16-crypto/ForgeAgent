@@ -3,8 +3,11 @@ import {
   mergeScannedModels,
   type AppInfo,
   type IpcConnectionReport,
+  type IpcMcpServer,
+  type IpcMcpServerStatus,
   type IpcResult,
   type IpcSkillInfo,
+  type IpcSlashCommand,
   type ProviderProfile,
   type ScanProfileData,
   type SettingsPatch,
@@ -20,10 +23,20 @@ import {
   IconPalette,
   IconServer,
   IconShieldCheck,
+  IconSliders,
+  IconTerminal,
 } from "./icons";
 
 export type SettingsPageName =
-  "general" | "appearance" | "providers" | "models" | "skills" | "shortcuts" | "safety";
+  | "general"
+  | "appearance"
+  | "providers"
+  | "models"
+  | "skills"
+  | "mcp"
+  | "commands"
+  | "shortcuts"
+  | "safety";
 
 const PAGES: Array<{ key: SettingsPageName; label: string; Icon: typeof IconGear }> = [
   { key: "general", label: "General", Icon: IconGear },
@@ -31,6 +44,8 @@ const PAGES: Array<{ key: SettingsPageName; label: string; Icon: typeof IconGear
   { key: "providers", label: "Providers", Icon: IconServer },
   { key: "models", label: "Models", Icon: IconCpu },
   { key: "skills", label: "Skills", Icon: IconBook },
+  { key: "mcp", label: "MCP", Icon: IconSliders },
+  { key: "commands", label: "Commands", Icon: IconTerminal },
   { key: "shortcuts", label: "Shortcuts", Icon: IconKeyboard },
   { key: "safety", label: "Safety", Icon: IconShieldCheck },
 ];
@@ -99,6 +114,9 @@ export function SettingsScreen({
   onTest,
   onScanProfile,
   onListSkills,
+  onListCommands,
+  onMcpStatus,
+  onRestartMcpServer,
   onClearHistory,
 }: {
   settings: SettingsView;
@@ -111,6 +129,9 @@ export function SettingsScreen({
   onTest: () => Promise<IpcResult<IpcConnectionReport>>;
   onScanProfile: (baseUrl: string) => Promise<IpcResult<ScanProfileData>>;
   onListSkills: () => Promise<IpcResult<IpcSkillInfo[]>>;
+  onListCommands: () => Promise<IpcResult<IpcSlashCommand[]>>;
+  onMcpStatus: () => Promise<IpcResult<IpcMcpServerStatus[]>>;
+  onRestartMcpServer: (name: string) => Promise<IpcResult<IpcMcpServerStatus>>;
   onClearHistory: () => Promise<string>;
 }) {
   return (
@@ -135,7 +156,12 @@ export function SettingsScreen({
       </nav>
       <div className="settings-content">
         {page === "general" ? (
-          <GeneralPage settings={settings} appInfo={appInfo} onClearHistory={onClearHistory} />
+          <GeneralPage
+            settings={settings}
+            appInfo={appInfo}
+            onClearHistory={onClearHistory}
+            onSave={onSave}
+          />
         ) : null}
         {page === "appearance" ? <AppearancePage settings={settings} onSave={onSave} /> : null}
         {page === "providers" ? (
@@ -149,6 +175,15 @@ export function SettingsScreen({
         ) : null}
         {page === "models" ? <ModelsPage settings={settings} onSave={onSave} /> : null}
         {page === "skills" ? <SkillsPage onSave={onSave} onListSkills={onListSkills} /> : null}
+        {page === "mcp" ? (
+          <McpPage
+            settings={settings}
+            onSave={onSave}
+            onMcpStatus={onMcpStatus}
+            onRestartMcpServer={onRestartMcpServer}
+          />
+        ) : null}
+        {page === "commands" ? <CommandsPage onListCommands={onListCommands} /> : null}
         {page === "shortcuts" ? <ShortcutsPage /> : null}
         {page === "safety" ? <SafetyPage settings={settings} onSave={onSave} /> : null}
       </div>
@@ -169,10 +204,12 @@ function GeneralPage({
   settings,
   appInfo,
   onClearHistory,
+  onSave,
 }: {
   settings: SettingsView;
   appInfo: AppInfo | null;
   onClearHistory: () => Promise<string>;
+  onSave: (patch: SettingsPatch) => Promise<string | null>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -232,6 +269,60 @@ function GeneralPage({
           </div>
           <div className="setting-control">
             <span className="badge">{settings.apiKeySet ? "Set" : "Not set"}</span>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">Notifications</div>
+            <div className="setting-desc">
+              Show a system notification when a run finishes, or when an approval or question is
+              waiting, while the ForgeAgent window is not focused. Clicking the notification brings
+              the window to the front. Nothing is notified while you are looking at the app.
+            </div>
+          </div>
+          <div className="setting-control">
+            <Switch
+              checked={settings.notificationsEnabled ?? true}
+              onChange={(next) => {
+                void onSave({ "ui.notifications": next ? "true" : "false" }).then((err) => {
+                  setMessage(
+                    err
+                      ? `Could not save: ${err}`
+                      : next
+                        ? "Notifications on — you will be notified about finished runs and waiting approvals while the window is unfocused."
+                        : "Notifications off — no system notifications will be shown.",
+                  );
+                });
+              }}
+              label="Desktop notifications"
+            />
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">Format files after edits</div>
+            <div className="setting-desc">
+              When the open workspace has Prettier (a config file or the prettier dependency),
+              ForgeAgent runs it on each file right after an edit is applied. A formatter failure
+              never blocks the run — it is noted in Activity. Turn off to skip formatting entirely.
+            </div>
+          </div>
+          <div className="setting-control">
+            <Switch
+              checked={settings.formattersAuto}
+              onChange={(next) => {
+                void onSave({ "formatters.auto": next ? "true" : "false" }).then((err) => {
+                  setMessage(
+                    err
+                      ? `Could not save: ${err}`
+                      : next
+                        ? "Formatter on — edited files will be formatted with Prettier when available."
+                        : "Formatter off — edited files are left exactly as the agent wrote them.",
+                  );
+                });
+              }}
+              label="Format files after edits with Prettier"
+            />
           </div>
         </div>
         <div className="setting-row">
@@ -347,6 +438,7 @@ function ProvidersPage({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pName, setPName] = useState("");
   const [pBaseUrl, setPBaseUrl] = useState("");
+  const [pContextWindow, setPContextWindow] = useState("32768");
   const profiles = settings.profiles ?? [];
 
   useEffect(() => {
@@ -371,6 +463,7 @@ function ProvidersPage({
     setEditingId(null);
     setPName("");
     setPBaseUrl("");
+    setPContextWindow("32768");
   };
 
   /** Scans an endpoint and builds the profile fields from the result.
@@ -399,8 +492,15 @@ function ProvidersPage({
       flash("A profile needs a name and an endpoint. Its models are scanned automatically.", "");
       return;
     }
+    const cw = Number(pContextWindow);
+    if (!Number.isInteger(cw) || cw < 1024 || cw > 10_000_000) {
+      flash("Context window must be a whole number of tokens between 1024 and 10000000.", "");
+      return;
+    }
     if (editingId) {
-      const next = profiles.map((p) => (p.id === editingId ? { ...p, name, baseUrl: url } : p));
+      const next = profiles.map((p) =>
+        p.id === editingId ? { ...p, name, baseUrl: url, contextWindow: cw } : p,
+      );
       void saveProfiles(next).then((err) => {
         if (!err) resetProfileForm();
         flash(err, "Profile saved. Use Rescan on it if the endpoint changed.");
@@ -416,6 +516,7 @@ function ProvidersPage({
         baseUrl: url,
         models: scan.models,
         scannedAt: scan.scannedAt,
+        contextWindow: cw,
       };
       const err = await saveProfiles([...profiles, profile]);
       setScanning(null);
@@ -595,6 +696,7 @@ function ProvidersPage({
                     {p.scannedAt
                       ? `Scanned ${new Date(p.scannedAt).toLocaleString()}`
                       : "Never scanned (added before automatic scanning, or the scan failed)"}
+                    {" · "}Context window: {(p.contextWindow ?? 32768).toLocaleString()} tokens
                   </div>
                 </div>
                 <div className="row">
@@ -624,6 +726,7 @@ function ProvidersPage({
                       setEditingId(p.id);
                       setPName(p.name);
                       setPBaseUrl(p.baseUrl);
+                      setPContextWindow(String(p.contextWindow ?? 32768));
                     }}
                     aria-label={`Edit profile ${p.name}`}
                   >
@@ -682,6 +785,20 @@ function ProvidersPage({
           onChange={(e) => setPBaseUrl(e.target.value)}
           placeholder="http://127.0.0.1:1234/v1"
         />
+        <label htmlFor="profile-context-window">Context window (tokens)</label>
+        <input
+          id="profile-context-window"
+          type="number"
+          min={1024}
+          max={10000000}
+          step={1024}
+          value={pContextWindow}
+          onChange={(e) => setPContextWindow(e.target.value)}
+        />
+        <p className="small muted" style={{ margin: "6px 0 0" }}>
+          Used by the composer's context meter and auto-compaction (which summarizes older turns
+          past 85%). Default 32768 — set it to the model's real window.
+        </p>
         {editingId ? null : (
           <p className="small muted" style={{ margin: "6px 0 0" }}>
             On save, the endpoint is scanned and every model it reports is added (all enabled). If
@@ -974,6 +1091,378 @@ function SkillsPage({
   );
 }
 
+interface McpDraft {
+  name: string;
+  transport: "stdio" | "http";
+  command: string;
+  argsText: string;
+  envText: string;
+  url: string;
+  trusted: boolean;
+}
+
+function mcpToDraft(s: IpcMcpServer): McpDraft {
+  return {
+    name: s.name,
+    transport: s.transport,
+    command: s.command ?? "",
+    argsText: (s.args ?? []).join("\n"),
+    envText: Object.entries(s.env ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n"),
+    url: s.url ?? "",
+    trusted: s.trusted,
+  };
+}
+
+function mcpFromDraft(d: McpDraft): IpcMcpServer {
+  const args = d.argsText
+    .split("\n")
+    .map((a) => a.trim())
+    .filter((a) => a !== "");
+  const env: Record<string, string> = {};
+  for (const line of d.envText.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq > 0) env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return {
+    name: d.name.trim(),
+    transport: d.transport,
+    trusted: d.trusted,
+    ...(d.transport === "stdio"
+      ? {
+          command: d.command.trim(),
+          ...(args.length > 0 ? { args } : {}),
+          ...(Object.keys(env).length > 0 ? { env } : {}),
+        }
+      : { url: d.url.trim() }),
+  };
+}
+
+function McpPage({
+  settings,
+  onSave,
+  onMcpStatus,
+  onRestartMcpServer,
+}: {
+  settings: SettingsView;
+  onSave: (patch: SettingsPatch) => Promise<string | null>;
+  onMcpStatus: () => Promise<IpcResult<IpcMcpServerStatus[]>>;
+  onRestartMcpServer: (name: string) => Promise<IpcResult<IpcMcpServerStatus>>;
+}) {
+  const [drafts, setDrafts] = useState<McpDraft[]>(() => settings.mcpServers.map(mcpToDraft));
+  const [statuses, setStatuses] = useState<IpcMcpServerStatus[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const loadStatus = () => {
+    void onMcpStatus().then((res) => {
+      if (res.ok) setStatuses(res.data);
+    });
+  };
+  useEffect(loadStatus, []);
+
+  const savedJson = JSON.stringify(settings.mcpServers);
+  useEffect(() => {
+    setDrafts(settings.mcpServers.map(mcpToDraft));
+    loadStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedJson]);
+
+  const statusFor = (name: string) => statuses?.find((s) => s.name === name);
+
+  const saveAll = () => {
+    const servers = drafts.map(mcpFromDraft);
+    void onSave({ "mcp.servers": JSON.stringify(servers) }).then((err) => {
+      setError(err);
+      setMessage(err ? null : "MCP servers saved. They start lazily on the next agent run.");
+    });
+  };
+
+  const update = (i: number, patch: Partial<McpDraft>) => {
+    setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  };
+
+  return (
+    <div>
+      <PageHead
+        title="MCP servers"
+        desc="Model Context Protocol servers extend the agent with their own tools, offered to the model as mcp__<server>__<tool>. Servers start lazily on first use and are killed when the app exits or the workspace closes. Tool calls are their own approval category: they ask first, unless the server is marked Trusted below (Strict mode still asks). Environment values are stored only in your local settings database and are never written to the audit trail or logs."
+      />
+      {drafts.length === 0 ? (
+        <div className="empty">
+          No MCP servers configured. Add one below — for example a filesystem or database server you
+          run locally.
+        </div>
+      ) : (
+        drafts.map((d, i) => {
+          const st = statusFor(d.name);
+          return (
+            <div key={i} className="settings-card" style={{ marginBottom: 12 }}>
+              <div className="setting-row">
+                <div className="setting-text">
+                  <div className="setting-title">Name</div>
+                  <div className="setting-desc">
+                    Becomes part of every tool name: mcp__{d.name || "…"}__&lt;tool&gt;.
+                  </div>
+                </div>
+                <div className="setting-control">
+                  <input
+                    type="text"
+                    className="mono"
+                    aria-label={`MCP server ${i + 1} name`}
+                    value={d.name}
+                    onChange={(e) => update(i, { name: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="setting-text">
+                  <div className="setting-title">Transport</div>
+                  <div className="setting-desc">
+                    stdio spawns a local process; HTTP connects to a streamable-HTTP endpoint.
+                  </div>
+                </div>
+                <div className="setting-control">
+                  <select
+                    aria-label={`MCP server ${d.name} transport`}
+                    value={d.transport}
+                    onChange={(e) =>
+                      update(i, { transport: e.target.value === "http" ? "http" : "stdio" })
+                    }
+                  >
+                    <option value="stdio">stdio (local process)</option>
+                    <option value="http">Streamable HTTP</option>
+                  </select>
+                </div>
+              </div>
+              {d.transport === "stdio" ? (
+                <>
+                  <div className="setting-row">
+                    <div className="setting-text">
+                      <div className="setting-title">Command</div>
+                      <div className="setting-desc">Executable to spawn (no shell is used).</div>
+                    </div>
+                    <div className="setting-control">
+                      <input
+                        type="text"
+                        className="mono"
+                        aria-label={`MCP server ${d.name} command`}
+                        value={d.command}
+                        onChange={(e) => update(i, { command: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <div className="setting-row">
+                    <div className="setting-text">
+                      <div className="setting-title">Arguments</div>
+                      <div className="setting-desc">One argument per line.</div>
+                    </div>
+                    <div className="setting-control">
+                      <textarea
+                        className="mono"
+                        rows={2}
+                        aria-label={`MCP server ${d.name} arguments`}
+                        value={d.argsText}
+                        onChange={(e) => update(i, { argsText: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <div className="setting-row">
+                    <div className="setting-text">
+                      <div className="setting-title">Environment</div>
+                      <div className="setting-desc">
+                        One KEY=VALUE per line, passed to the server process. Stored only in your
+                        local settings database — never audited or logged.
+                      </div>
+                    </div>
+                    <div className="setting-control">
+                      <textarea
+                        className="mono"
+                        rows={2}
+                        aria-label={`MCP server ${d.name} environment`}
+                        value={d.envText}
+                        onChange={(e) => update(i, { envText: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">URL</div>
+                    <div className="setting-desc">The streamable-HTTP MCP endpoint.</div>
+                  </div>
+                  <div className="setting-control">
+                    <input
+                      type="text"
+                      className="mono"
+                      aria-label={`MCP server ${d.name} URL`}
+                      value={d.url}
+                      onChange={(e) => update(i, { url: e.target.value })}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="setting-row">
+                <div className="setting-text">
+                  <div className="setting-title">Trusted</div>
+                  <div className="setting-desc">
+                    Trusted servers' tool calls run without asking. Leave off unless you fully trust
+                    what this server does — its tools can act with your user's permissions.
+                  </div>
+                </div>
+                <div className="setting-control">
+                  <Switch
+                    checked={d.trusted}
+                    onChange={(next) => update(i, { trusted: next })}
+                    label={`Trust MCP server ${d.name}`}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="setting-text">
+                  <div className="setting-title">Status</div>
+                  <div className="setting-desc">
+                    {st
+                      ? st.state === "ready"
+                        ? `Running — tools: ${st.tools.map((t) => t.name).join(", ") || "none reported"}`
+                        : st.state === "failed"
+                          ? `Failed: ${st.error ?? "unknown error"}`
+                          : st.state === "starting"
+                            ? "Starting…"
+                            : "Not started (starts lazily on first use)."
+                      : "Not started (starts lazily on first use)."}
+                  </div>
+                </div>
+                <div className="setting-control row">
+                  <span
+                    className={`badge ${st?.state === "ready" ? "ok" : st?.state === "failed" ? "err" : ""}`}
+                  >
+                    {st?.state ?? "stopped"}
+                  </span>
+                  {st?.state === "failed" ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onRestartMcpServer(d.name).then((res) => {
+                          if (res.ok) {
+                            setStatuses((prev) =>
+                              (prev ?? []).map((s) => (s.name === res.data.name ? res.data : s)),
+                            );
+                            setMessage(
+                              res.data.state === "ready"
+                                ? `MCP server "${d.name}" restarted — tools: ${res.data.tools.map((t) => t.name).join(", ") || "none"}.`
+                                : `MCP server "${d.name}" still failing: ${res.data.error ?? "unknown error"}`,
+                            );
+                          } else {
+                            setError(res.error.message);
+                          }
+                        });
+                      }}
+                    >
+                      Restart
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => setDrafts((prev) => prev.filter((_, j) => j !== i))}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })
+      )}
+      <div className="row" style={{ gap: 8 }}>
+        <button
+          type="button"
+          onClick={() =>
+            setDrafts((prev) => [
+              ...prev,
+              {
+                name: "",
+                transport: "stdio",
+                command: "",
+                argsText: "",
+                envText: "",
+                url: "",
+                trusted: false,
+              },
+            ])
+          }
+        >
+          Add server
+        </button>
+        <button type="button" className="primary" onClick={saveAll}>
+          Save servers
+        </button>
+        <button type="button" onClick={loadStatus}>
+          Refresh status
+        </button>
+      </div>
+      {message ? (
+        <p className="ok-text small" role="status">
+          {message}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="error-text small" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function CommandsPage({
+  onListCommands,
+}: {
+  onListCommands: () => Promise<IpcResult<IpcSlashCommand[]>>;
+}) {
+  const [commands, setCommands] = useState<IpcSlashCommand[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void onListCommands().then((res) => {
+      if (res.ok) setCommands(res.data);
+      else setError(res.error.message);
+    });
+  }, [onListCommands]);
+  return (
+    <div>
+      <PageHead
+        title="Slash commands"
+        desc="Type / in the composer to run one of these. Custom commands are Markdown prompt templates in <workspace>/.forgeagent/commands/*.md and ~/.forgeagent/commands/*.md — the file name is the command name, frontmatter carries the description, and $ARGUMENTS in the body is replaced by what you type after the command. This list is read-only; edit the files themselves to change a command."
+      />
+      {error ? (
+        <p className="error-text small" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {commands === null ? (
+        <div className="empty">Loading commands…</div>
+      ) : (
+        commands.map((c) => (
+          <div
+            key={`${c.source}:${c.name}`}
+            className="profile-row"
+            style={{ alignItems: "flex-start" }}
+          >
+            <div className="profile-text">
+              <div className="profile-name mono">/{c.name}</div>
+              <div className="muted small">{c.description || "(no description)"}</div>
+            </div>
+            <span className="badge">{c.source}</span>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
 function ShortcutsPage() {
   const rows: Array<{ action: string; keys: string }> = [
     { action: "Send the task", keys: "Enter" },
@@ -1086,6 +1575,29 @@ function SafetyPage({
           <span>
             Any file access outside the open workspace asks with the exact path and whether it is a
             read or a write; approving covers that single access only.
+          </span>
+        </li>
+        <li>
+          <IconShieldCheck size={15} />
+          <span>
+            Network access is its own approval category (since v1.4): the web tools — web_fetch and
+            web_search — ask before every use, like installs and publishing, because they send data
+            off this machine. Fetched pages are capped at 512 KB and 15 seconds and reduced to
+            readable text before the model sees them. In Plan mode the agent is read-only: edit,
+            command, and checkpoint tools are refused outright, and only inspection, diagnostics,
+            and the (still approval-gated) web tools remain.
+          </span>
+        </li>
+        <li>
+          <IconShieldCheck size={15} />
+          <span>
+            MCP tool calls are their own approval category (since v1.5): calls to a server you
+            configured ask first, with the server, tool, and arguments shown — unless you marked
+            that server Trusted on the MCP page. Strict mode asks for every MCP call. MCP servers
+            run as child processes of the app with secret-named environment variables stripped (plus
+            the env you configured for that server, which is never written to the audit trail or
+            logs), and they are killed when the app exits or the workspace closes. Subagent (task
+            tool) runs follow this same policy in their own child sessions.
           </span>
         </li>
         <li>

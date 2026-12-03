@@ -51,11 +51,44 @@ const TOOL_RISK: Record<string, RiskClass> = {
   get_git_status: "read",
   get_git_diff: "read",
   load_skill: "read",
+  project_diagnostics: "read", // runs the project's own check via run_command's machinery
+  web_fetch: "read", // network category: gated by the approval policy, see approval-policy.ts
+  web_search: "read", // network category, same as web_fetch
+  update_plan: "meta",
+  ask_user: "meta",
   apply_file_edit: "write",
   create_checkpoint: "write",
   run_command: "execute",
+  task: "execute", // subagent run (v1.5): a full child run — never in Plan mode
   request_user_approval: "meta",
 };
+
+/**
+ * Tools available in Plan mode (v1.4): read-only inspection, the project
+ * check, the (approval-gated) web tools, and the meta tools that shape
+ * the plan itself. Everything that writes, executes arbitrary commands,
+ * or snapshots state is refused by the agent loop with a typed
+ * PLAN_MODE error before the tool ever runs.
+ */
+export const PLAN_MODE_TOOLS: ReadonlySet<string> = new Set([
+  "list_files",
+  "read_file",
+  "search_files",
+  "read_project_manifest",
+  "show_diff",
+  "get_git_status",
+  "get_git_diff",
+  "project_diagnostics",
+  "web_fetch",
+  "web_search",
+  "load_skill",
+  "update_plan",
+  "ask_user",
+]);
+
+export function isPlanModeAllowed(name: string): boolean {
+  return PLAN_MODE_TOOLS.has(name);
+}
 
 export function riskForTool(name: string): RiskClass {
   return TOOL_RISK[name] ?? "execute"; // unknown tools are treated as most risky

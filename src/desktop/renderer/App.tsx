@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  AgentMode,
   AppInfo,
   ApprovalRequestPush,
   IpcAgentResult,
   IpcAuditEvent,
+  IpcContextInfo,
+  IpcDiagnosticsState,
   IpcGitStatus,
   IpcSessionInfo,
+  IpcSlashCommand,
+  QuestionRequestPush,
   RecentWorkspace,
+  RunAttachmentInput,
   SessionDetail,
   SettingsPatch,
   SettingsView,
   ThemeName,
+  UndoState,
   WorkspaceInfo,
 } from "../shared/ipc-types";
 import { ActivityPanel, type ActivityItem } from "./ActivityPanel";
 import { ApprovalCard } from "./ApprovalCard";
+import { PlanCard, type PlanItemView } from "./PlanCard";
+import { QuestionCard } from "./QuestionCard";
 import { DiffView } from "./DiffView";
 import { HistoryPanel } from "./HistoryPanel";
 import {
@@ -24,12 +33,16 @@ import {
   IconClock,
   IconFolder,
   IconGear,
+  IconGitBranch,
   IconGitCompare,
   IconHome,
   IconMessage,
   IconMonitor,
   IconMoon,
+  IconPaperclip,
+  IconPlus,
   IconSend,
+  IconSnapshot,
   IconStop,
   IconSun,
   IconZap,
@@ -104,7 +117,30 @@ export function App() {
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [diffs, setDiffs] = useState<DiffBlock[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequestPush[]>([]);
+  // v1.3 state: ask_user questions, plan checklist, context meter, attachments.
+  const [questions, setQuestions] = useState<QuestionRequestPush[]>([]);
+  const [planItems, setPlanItems] = useState<PlanItemView[]>([]);
+  // v1.4 state: composer Plan/Build mode, latest diagnostics, last plan text.
+  const [mode, setModeState] = useState<AgentMode>("build");
+  const [diagnostics, setDiagnostics] = useState<IpcDiagnosticsState | null>(null);
+  const [lastPlanText, setLastPlanText] = useState<string | null>(null);
+  const [contextInfo, setContextInfo] = useState<IpcContextInfo | null>(null);
+  // v1.5 state: slash commands for the composer "/" popup.
+  const [slashCommands, setSlashCommands] = useState<IpcSlashCommand[]>([]);
+  const [attachments, setAttachments] = useState<RunAttachmentInput[]>([]);
+  const [allFiles, setAllFiles] = useState<string[] | null>(null);
+  const attachInputRef = useRef<HTMLInputElement | null>(null);
   const [running, setRunning] = useState<string | null>(null);
+  // v1.6 state: session tabs (each tab = one session of this workspace,
+  // with its own cached conversation), per-turn Undo, tab export menu.
+  const [tabs, setTabs] = useState<Array<{ id: string; label: string }>>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const tabChatsRef = useRef(new Map<string, ChatItem[]>());
+  const tabCounterRef = useRef(0);
+  const currentSessionRef = useRef<string | null>(null);
+  const [undoState, setUndoState] = useState<UndoState | null>(null);
+  const [undoConfirm, setUndoConfirm] = useState(false);
+  const [tabMenuId, setTabMenuId] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<IpcAgentResult | null>(null);
   const [task, setTask] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -156,6 +192,18 @@ export function App() {
     if (res.ok) setRecents(res.data);
   }, []);
 
+  /** v1.6: whether the active session has an auto-checkpoint to undo to. */
+  const refreshUndoState = useCallback(async () => {
+    const res = await forge.undoState();
+    if (res.ok) setUndoState(res.data);
+  }, []);
+
+  // Keep the active tab's conversation cached under its session id, so
+  // switching tabs restores exactly what that tab showed.
+  useEffect(() => {
+    if (activeTabId) tabChatsRef.current.set(activeTabId, chat);
+  }, [chat, activeTabId]);
+
   const loadDir = useCallback(async (relPath: string) => {
     setTree((prev) => ({ ...prev, loading: new Set(prev.loading).add(relPath) }));
     const res = await forge.listFiles(relPath);
@@ -173,16 +221,38 @@ export function App() {
   const openWorkspaceInfo = useCallback(
     async (info: WorkspaceInfo) => {
       setWorkspace(info);
+      setPlanItems([]);
+      setModeState("build");
+      setDiagnostics(null);
+      setLastPlanText(null);
+      setContextInfo(null);
+      setAttachments([]);
+      setAllFiles(null);
+      setChat([]);
+      setLastResult(null);
+      setUndoConfirm(false);
+      setTabMenuId(null);
+      // v1.6: opening a workspace starts a fresh tab strip with the one
+      // live session the core created (or resumed) for it.
+      const sid = info.sessionId ?? `local-${++tabCounterRef.current}`;
+      tabCounterRef.current = Math.max(tabCounterRef.current, 1);
+      currentSessionRef.current = sid;
+      tabChatsRef.current = new Map();
+      setTabs([{ id: sid, label: "Session 1" }]);
+      setActiveTabId(sid);
       setView("workspace");
       setTree({ dirs: {}, expanded: new Set(), loading: new Set() });
       setPreview(null);
       setGit(null);
+      const cmds = await forge.listCommands();
+      if (cmds.ok) setSlashCommands(cmds.data);
       await loadDir("");
       await refreshGit();
       await refreshSessions();
       await refreshRecents();
+      await refreshUndoState();
     },
-    [loadDir, refreshGit, refreshSessions, refreshRecents],
+    [loadDir, refreshGit, refreshSessions, refreshRecents, refreshUndoState],
   );
 
   // ---- initial load ------------------------------------------------------
@@ -257,12 +327,83 @@ export function App() {
         } else if (error) {
           detail = `${String(error["code"] ?? "ERROR")}: ${String(error["message"] ?? "")}`;
         }
-        pushActivity({
-          kind: "tool_result",
-          title: `${event.name ?? "tool"} → ${event.ok ? "ok" : "failed"}`,
-          ...(event.ok !== undefined ? { ok: event.ok } : {}),
-          ...(detail ? { detail } : {}),
-        });
+        if (event.name === "formatter" && data && typeof data["status"] === "string") {
+          // v1.5: the post-edit formatter reports as an Activity note,
+          // not a tool row: "Formatted <file>" / "Formatter failed: …".
+          if (data["status"] === "formatted") {
+            pushActivity({
+              kind: "info",
+              title: `Formatted ${String(data["file"] ?? "")}`,
+              ok: true,
+            });
+          } else if (data["status"] === "failed") {
+            pushActivity({
+              kind: "info",
+              title: `Formatter failed: ${String(data["message"] ?? "unknown error")}`,
+              ok: false,
+            });
+          }
+        } else if (event.name === "task" && data) {
+          // v1.5: a subagent run — its steps nest, collapsed, under the
+          // task row; the child's summary is the detail.
+          const steps = Array.isArray(data["steps"])
+            ? (data["steps"] as Array<Record<string, unknown>>).map((s) =>
+                s["type"] === "tool_result"
+                  ? `${String(s["name"] ?? "tool")} → ${s["ok"] ? "ok" : "failed"}`
+                  : `${String(s["type"] ?? "")} ${String(s["name"] ?? "")}`.trim(),
+              )
+            : [];
+          pushActivity({
+            kind: "tool_result",
+            title: `task → ${event.ok ? "ok" : "failed"} (subagent session ${String(data["childSessionId"] ?? "?").slice(0, 8)}…)`,
+            ...(event.ok !== undefined ? { ok: event.ok } : {}),
+            ...(typeof data["summary"] === "string" ? { detail: data["summary"] } : {}),
+            ...(steps.length > 0 ? { children: steps } : {}),
+          });
+        } else {
+          pushActivity({
+            kind: "tool_result",
+            title: `${event.name ?? "tool"} → ${event.ok ? "ok" : "failed"}`,
+            ...(event.ok !== undefined ? { ok: event.ok } : {}),
+            ...(detail ? { detail } : {}),
+          });
+        }
+        if (event.name === "project_diagnostics" && event.ok && data) {
+          const status = data["status"];
+          if (
+            typeof data["detected"] === "boolean" &&
+            (status === "clean" ||
+              status === "errors" ||
+              status === "no_check" ||
+              status === "failed")
+          ) {
+            setDiagnostics({
+              detected: data["detected"],
+              ...(typeof data["label"] === "string" ? { label: data["label"] } : {}),
+              status,
+              errorCount: typeof data["errorCount"] === "number" ? data["errorCount"] : 0,
+              ...(data["exitCode"] === null || typeof data["exitCode"] === "number"
+                ? { exitCode: data["exitCode"] as number | null }
+                : {}),
+              checkedAt: typeof data["checkedAt"] === "string" ? data["checkedAt"] : "",
+            });
+          }
+        }
+        if (event.name === "update_plan" && event.ok && data && Array.isArray(data["items"])) {
+          const items = (data["items"] as unknown[]).filter(
+            (i): i is PlanItemView =>
+              typeof i === "object" &&
+              i !== null &&
+              typeof (i as PlanItemView).text === "string" &&
+              ["pending", "in_progress", "done"].includes((i as PlanItemView).status),
+          );
+          setPlanItems(items);
+          pushActivity({
+            kind: "info",
+            title: `Plan updated: ${items.map((i) => `${i.status === "done" ? "✓" : i.status === "in_progress" ? "›" : "·"} ${i.text}`).join(" · ")}`,
+            ok: true,
+          });
+        }
         if (
           (event.name === "show_diff" || event.name === "propose_file_edit") &&
           data &&
@@ -289,6 +430,13 @@ export function App() {
     const offDone = forge.onAgentDone(({ result }) => {
       setRunning(null);
       setLastResult(result);
+      if (result.context) setContextInfo(result.context);
+      if (result.diagnostics) setDiagnostics(result.diagnostics);
+      // A finished Plan-mode run leaves a written plan the user can hand
+      // straight to Build mode (v1.4).
+      if (result.mode === "plan" && result.stopReason === "final" && result.finalText) {
+        setLastPlanText(result.finalText);
+      }
       pushActivity({
         kind: "info",
         title: `Run finished (${result.stopReason}) — checks: ${result.checks.status}`,
@@ -297,6 +445,7 @@ export function App() {
       void refreshGit();
       void refreshAudit();
       void refreshSessions();
+      void refreshUndoState();
     });
 
     const offApproval = forge.onApprovalRequest((req) => {
@@ -304,12 +453,18 @@ export function App() {
       pushActivity({ kind: "approval", title: `Approval requested: ${req.summary}` });
     });
 
+    const offQuestion = forge.onQuestionRequest((req) => {
+      setQuestions((prev) => [...prev.filter((q) => q.questionId !== req.questionId), req]);
+      pushActivity({ kind: "approval", title: `Question asked: ${req.question}` });
+    });
+
     return () => {
       offEvent();
       offDone();
       offApproval();
+      offQuestion();
     };
-  }, [pushActivity, pushChat, refreshGit, refreshAudit, refreshSessions]);
+  }, [pushActivity, pushChat, refreshGit, refreshAudit, refreshSessions, refreshUndoState]);
 
   // ---- actions -------------------------------------------------------------
 
@@ -369,22 +524,378 @@ export function App() {
     }
   };
 
-  const handleSend = async () => {
-    const text = task.trim();
-    if (!text || running) return;
+  const sendTask = async (text: string, runMode: AgentMode) => {
     if (!workspace) {
       setNotice("Open a workspace folder before sending a task.");
       return;
     }
+    const sentAttachments = attachments;
     setTask("");
+    setAttachments([]);
     setLastResult(null);
-    pushChat("user", text);
-    const res = await forge.runAgent(text, settings?.effort ?? "auto");
+    pushChat(
+      "user",
+      sentAttachments.length > 0
+        ? `${text}\n[attached: ${sentAttachments.map((a) => (a.kind === "file" ? a.path : a.name)).join(", ")}]`
+        : text,
+    );
+    const res = await forge.runAgent(
+      text,
+      settings?.effort ?? "auto",
+      sentAttachments.length > 0 ? sentAttachments : undefined,
+      runMode,
+    );
     if (!res.ok) {
       pushChat("error", `Could not start the run: ${res.error.message}`);
       return;
     }
     setRunning(res.data.runId);
+  };
+
+  const handleSend = async () => {
+    const text = task.trim();
+    if (!text || running) return;
+    // Slash commands (v1.5): a leading /name either runs a built-in
+    // action or expands a custom command template into the task text.
+    if (text.startsWith("/")) {
+      const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text);
+      const cmd = m ? slashCommands.find((c) => c.name === m[1]) : undefined;
+      if (cmd?.action) {
+        setTask("");
+        await runSlashAction(cmd.action);
+        return;
+      }
+      if (cmd?.body) {
+        const args = (m?.[2] ?? "").trim();
+        const expanded = cmd.body.includes("$ARGUMENTS")
+          ? cmd.body.replaceAll("$ARGUMENTS", args)
+          : args
+            ? `${cmd.body}\n\n${args}`
+            : cmd.body;
+        await sendTask(expanded, mode);
+        return;
+      }
+    }
+    await sendTask(text, mode);
+  };
+
+  /** Built-in slash actions (v1.5): composer-local, no agent run. */
+  const runSlashAction = async (action: NonNullable<IpcSlashCommand["action"]>) => {
+    if (action === "compact") await handleCompactNow();
+    else if (action === "checkpoint") await handleCheckpoint();
+    else if (action === "plan") await handleSetMode("plan");
+    else if (action === "build") await handleSetMode("build");
+  };
+
+  /** The "/" token currently being typed at the start of the composer, if any. */
+  const slashMatch = /^\/([a-zA-Z0-9_-]*)$/.exec(task);
+  const slashQuery = slashMatch ? (slashMatch[1] ?? "") : null;
+  const slashChoices =
+    slashQuery !== null
+      ? slashCommands
+          .filter((c) => c.name.toLowerCase().startsWith(slashQuery.toLowerCase()))
+          .slice(0, 8)
+      : [];
+
+  const pickSlashCommand = (cmd: IpcSlashCommand) => {
+    if (cmd.action) {
+      setTask("");
+      void runSlashAction(cmd.action);
+      return;
+    }
+    // Custom command: keep the invocation in the box so the user can
+    // type its arguments; expansion happens on Send.
+    setTask(`/${cmd.name} `);
+  };
+
+  /** Plan/Build toggle (v1.4): persisted per session by the core. */
+  const handleSetMode = async (next: AgentMode) => {
+    setModeState(next);
+    if (next === "build") setLastPlanText(null);
+    await forge.setMode(next);
+  };
+
+  /** "Build this plan" (v1.4): switch to Build mode and send the plan as the task. */
+  const handleBuildPlan = async () => {
+    if (!lastPlanText || running) return;
+    const plan = lastPlanText;
+    setModeState("build");
+    setLastPlanText(null);
+    await forge.setMode("build");
+    await sendTask(`Implement this plan:\n\n${plan}`, "build");
+  };
+
+  /**
+   * Resume a stored session (v1.4): the core reopens its workspace and
+   * loads the stored conversation; the chat is seeded from it. Sessions
+   * without stored messages get the honest audit-only notice.
+   */
+  const handleResumeSession = async (id: string) => {
+    const res = await forge.resumeSession(id);
+    if (!res.ok) {
+      setNotice(`Could not resume that session: ${res.error.message}`);
+      return;
+    }
+    await openWorkspaceInfo(res.data.workspace);
+    setModeState(res.data.mode);
+    setChat(
+      res.data.messages.map((m) => ({
+        id: nid(),
+        kind: m.role === "user" ? ("user" as const) : ("agent" as const),
+        text: m.content,
+      })),
+    );
+    setNotice(
+      res.data.hasMessages
+        ? "Session resumed — the stored conversation was restored and new messages continue in the same session."
+        : "This session was created before v1.4 and has no stored messages — only its audit trail exists. The workspace is open and the session continues from a fresh conversation.",
+    );
+  };
+
+  // ---- v1.6: session tabs, undo, worktree, VS Code, export --------------
+
+  /** Clears the per-session surfaces when a brand-new tab/session starts. */
+  const resetConversationSurface = () => {
+    setChat([]);
+    setPlanItems([]);
+    setDiagnostics(null);
+    setLastPlanText(null);
+    setContextInfo(null);
+    setAttachments([]);
+    setLastResult(null);
+    setUndoConfirm(false);
+    setTabMenuId(null);
+  };
+
+  /**
+   * New session tab: the core starts a fresh session in the same
+   * workspace; the tab strip gains a tab bound to it. Refused while a
+   * run is active — runs are workspace-global (one at a time), and a
+   * tab created mid-run would inherit a run it did not start.
+   */
+  const handleNewTab = async () => {
+    if (running) {
+      setNotice(
+        "A run is in progress — wait for it to finish or stop it before opening a new tab.",
+      );
+      return;
+    }
+    const res = await forge.newSession();
+    if (!res.ok) {
+      setNotice(`Could not start a new session: ${res.error.message}`);
+      return;
+    }
+    const tab = {
+      id: res.data.sessionId,
+      label: `Session ${++tabCounterRef.current}`,
+    };
+    currentSessionRef.current = tab.id;
+    setTabs((prev) => [...prev, tab]);
+    setActiveTabId(tab.id);
+    resetConversationSurface();
+    await refreshSessions();
+    await refreshUndoState();
+  };
+
+  /**
+   * Switches the active tab. Each tab keeps its own conversation (the
+   * renderer's cache, backed by the core's stored messages via
+   * resume). Switching is disabled while a run is active: the core's
+   * single run, its approval cards, and its questions belong to the
+   * tab that started them, and switching would strand them.
+   */
+  const handleSwitchTab = async (tabId: string) => {
+    if (tabId === activeTabId) return;
+    if (running) {
+      setNotice(
+        "A run is in progress in the current tab — tab switching is disabled until it finishes, so its approvals and questions stay in front of you.",
+      );
+      return;
+    }
+    const cached = tabChatsRef.current.get(tabId);
+    if (tabId !== currentSessionRef.current && !tabId.startsWith("local-")) {
+      const res = await forge.resumeSession(tabId);
+      if (!res.ok) {
+        setNotice(`Could not switch to that session: ${res.error.message}`);
+        return;
+      }
+      currentSessionRef.current = tabId;
+      setModeState(res.data.mode);
+      setActiveTabId(tabId);
+      setChat(
+        cached ??
+          res.data.messages.map((m) => ({
+            id: nid(),
+            kind: m.role === "user" ? ("user" as const) : ("agent" as const),
+            text: m.content,
+          })),
+      );
+    } else {
+      setActiveTabId(tabId);
+      if (cached) setChat(cached);
+    }
+    setUndoConfirm(false);
+    setTabMenuId(null);
+    await refreshUndoState();
+  };
+
+  const handleCloseTab = (tabId: string) => {
+    if (tabs.length <= 1 || running) return;
+    tabChatsRef.current.delete(tabId);
+    const next = tabs.filter((t) => t.id !== tabId);
+    setTabs(next);
+    if (tabId === activeTabId) {
+      const neighbor = next[next.length - 1];
+      if (neighbor) void handleSwitchTab(neighbor.id);
+    }
+  };
+
+  /** Undo, confirmed: the core restores the files and returns the note. */
+  const handleUndoConfirmed = async () => {
+    setUndoConfirm(false);
+    const res = await forge.undoLastTurn();
+    if (!res.ok) {
+      setNotice(`Undo failed: ${res.error.message}`);
+      return;
+    }
+    pushChat("agent", res.data.note);
+    pushActivity({
+      kind: "info",
+      title: `Undid last turn — ${res.data.filesRestored} file(s) restored from the auto-checkpoint`,
+      ok: true,
+    });
+    await refreshGit();
+    await refreshAudit();
+    await refreshUndoState();
+  };
+
+  /** Export one session (History rows and tab menus share this path). */
+  const handleExportSession = async (id: string, format: "markdown" | "json") => {
+    setTabMenuId(null);
+    const res = await forge.exportSession(id, format);
+    if (!res.ok) {
+      setNotice(`Export failed: ${res.error.message}`);
+      return;
+    }
+    const save = await forge.saveExportFile(res.data.filename, res.data.content);
+    if (!save.ok) {
+      setNotice(`Export failed: ${save.error.message}`);
+      return;
+    }
+    setNotice(
+      save.data.saved
+        ? `Session exported to ${save.data.path ?? res.data.filename}.`
+        : "Export cancelled — no file was written.",
+    );
+  };
+
+  /**
+   * "Open worktree copy": the core runs git worktree add into a sibling
+   * folder on a new forge/<slug> branch; the copy then opens as its own
+   * project. Non-git failures surface git's honest error as a notice.
+   */
+  const handleWorktree = async (path?: string) => {
+    const res = await forge.createWorktree(path);
+    if (!res.ok) {
+      setNotice(`Worktree copy not created: ${res.error.message}`);
+      return;
+    }
+    setNotice(
+      `Worktree copy created at ${res.data.root} on branch ${res.data.branch} — opening it as its own project.`,
+    );
+    await handleOpenProject(res.data.root);
+  };
+
+  const handleOpenVsCode = async () => {
+    const res = await forge.openInVsCode();
+    if (!res.ok) {
+      setNotice(res.error.message);
+    } else {
+      setNotice("Opened this workspace in VS Code.");
+    }
+  };
+
+  // ---- @mentions + attachments (v1.3) -----------------------------------
+
+  /** The @token currently being typed at the end of the task, if any. */
+  const mentionMatch = /(?:^|\s)@([^\s]*)$/.exec(task);
+  const mentionQuery = mentionMatch ? (mentionMatch[1] ?? "") : null;
+  const mentionChoices =
+    mentionQuery !== null && allFiles
+      ? allFiles.filter((f) => f.toLowerCase().includes(mentionQuery.toLowerCase())).slice(0, 8)
+      : [];
+
+  const ensureAllFiles = async () => {
+    if (allFiles !== null) return;
+    const res = await forge.listAllFiles();
+    if (res.ok) setAllFiles(res.data.files);
+  };
+
+  const pickMention = (path: string) => {
+    setTask((prev) =>
+      prev.replace(/(?:^|\s)@([^\s]*)$/, (m) => `${m.startsWith("@") ? "" : " "}@${path} `),
+    );
+    setAttachments((prev) =>
+      prev.some((a) => a.kind === "file" && a.path === path)
+        ? prev
+        : [...prev, { kind: "file", path }],
+    );
+  };
+
+  const addImageDataUrl = (name: string, dataUrl: string) => {
+    setAttachments((prev) => [...prev, { kind: "image", name, dataUrl }]);
+  };
+
+  const handleAttachFiles = async (files: FileList | null) => {
+    if (!files) return;
+    for (const file of [...files]) {
+      if (file.type.startsWith("image/")) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error("read failed"));
+          reader.readAsDataURL(file);
+        }).catch(() => null);
+        if (dataUrl) addImageDataUrl(file.name, dataUrl);
+        else setNotice(`Could not read the image ${file.name}.`);
+      } else {
+        const content = await file.text().catch(() => null);
+        if (content !== null) {
+          setAttachments((prev) => [...prev, { kind: "text", name: file.name, content }]);
+        } else {
+          setNotice(`Could not read ${file.name} as text.`);
+        }
+      }
+    }
+  };
+
+  const handleQuestion = async (questionId: string, answer: string | null) => {
+    const req = questions.find((q) => q.questionId === questionId);
+    await forge.respondQuestion(questionId, answer);
+    setQuestions((prev) => prev.filter((q) => q.questionId !== questionId));
+    pushActivity({
+      kind: "approval",
+      title:
+        answer === null
+          ? `Question cancelled (run cancelled): ${req?.question ?? questionId}`
+          : `Question answered: ${answer}`,
+      ok: answer !== null,
+    });
+  };
+
+  const handleCompactNow = async () => {
+    const res = await forge.compactNow();
+    if (res.ok) {
+      setContextInfo(res.data.context);
+      setNotice(res.data.message);
+      pushActivity({
+        kind: "info",
+        title: res.data.message,
+        ok: res.data.compacted,
+      });
+    } else {
+      setNotice(`Compaction failed: ${res.error.message}`);
+    }
   };
 
   const handleStop = async () => {
@@ -625,6 +1136,9 @@ export function App() {
             onTest={() => forge.testProvider()}
             onScanProfile={(url) => forge.scanProfile(url)}
             onListSkills={() => forge.listSkills()}
+            onListCommands={() => forge.listCommands()}
+            onMcpStatus={() => forge.mcpStatus()}
+            onRestartMcpServer={(name) => forge.restartMcpServer(name)}
             onClearHistory={handleClearHistory}
           />
         ) : (
@@ -637,6 +1151,8 @@ export function App() {
           onOpenFolder={() => void handlePickWorkspace()}
           onOpenProject={(root) => void handleOpenProject(root)}
           onOpenSettings={() => openSettings("general")}
+          onResume={(id) => void handleResumeSession(id)}
+          onWorktree={(root) => void handleWorktree(root)}
         />
       ) : (
         <div className="main-grid">
@@ -656,6 +1172,141 @@ export function App() {
           />
 
           <section className="center" aria-label="Conversation">
+            <div className="session-tabs" aria-label="Session tabs and workspace actions">
+              <div className="session-tab-strip" role="tablist" aria-label="Open sessions">
+                {tabs.map((tab) => (
+                  <div
+                    key={tab.id}
+                    className={`session-tab${tab.id === activeTabId ? " active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab.id === activeTabId}
+                      className="session-tab-main"
+                      onClick={() => void handleSwitchTab(tab.id)}
+                      disabled={running !== null && tab.id !== activeTabId}
+                      title={
+                        running !== null && tab.id !== activeTabId
+                          ? "Tab switching is disabled while a run is in progress"
+                          : tab.label
+                      }
+                    >
+                      {tab.label}
+                    </button>
+                    <button
+                      type="button"
+                      className="session-tab-icon"
+                      aria-label={`Session actions for ${tab.label}`}
+                      aria-haspopup="menu"
+                      aria-expanded={tabMenuId === tab.id}
+                      onClick={() => setTabMenuId(tabMenuId === tab.id ? null : tab.id)}
+                    >
+                      ⋯
+                    </button>
+                    {tabs.length > 1 ? (
+                      <button
+                        type="button"
+                        className="session-tab-icon"
+                        aria-label={`Close ${tab.label}`}
+                        onClick={() => handleCloseTab(tab.id)}
+                        disabled={running !== null}
+                        title={
+                          running !== null
+                            ? "Tabs cannot be closed while a run is in progress"
+                            : `Close ${tab.label}`
+                        }
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                    {tabMenuId === tab.id ? (
+                      <div className="session-tab-menu" role="menu" aria-label="Session actions">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleExportSession(tab.id, "markdown")}
+                        >
+                          Export as Markdown
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleExportSession(tab.id, "json")}
+                        >
+                          Export as JSON
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="session-tab-new"
+                  aria-label="New session tab"
+                  onClick={() => void handleNewTab()}
+                >
+                  <IconPlus size={13} />
+                  New tab
+                </button>
+              </div>
+              <span className="spacer" />
+              <div className="workspace-actions">
+                <button
+                  type="button"
+                  onClick={() => setUndoConfirm(true)}
+                  disabled={!undoState?.available || running !== null}
+                  aria-label="Undo last turn"
+                  title={
+                    undoState?.available
+                      ? `Restore the workspace files to before the last turn (${undoState.label ?? "auto-checkpoint"})`
+                      : "Undo becomes available after a turn — an auto-checkpoint is taken before each turn"
+                  }
+                >
+                  <IconSnapshot size={13} />
+                  Undo last turn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleWorktree()}
+                  disabled={git !== null && !git.isRepo}
+                  aria-label="Open worktree copy"
+                  title={
+                    git !== null && !git.isRepo
+                      ? "Worktree copies need a git repository — this workspace is not one"
+                      : "Create a git worktree copy of this workspace on a new branch and open it as its own project"
+                  }
+                >
+                  <IconGitBranch size={13} />
+                  Worktree
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenVsCode()}
+                  aria-label="Open in VS Code"
+                  title="Open this workspace in VS Code (runs `code <workspace>`)"
+                >
+                  Open in VS Code
+                </button>
+              </div>
+            </div>
+
+            {undoConfirm ? (
+              <div className="undo-confirm" role="alertdialog" aria-label="Confirm undo last turn">
+                <span>
+                  Restore the workspace files to how they were before the last turn? Changes from
+                  that turn will be removed from the files (the conversation keeps a note of the
+                  undo).
+                </span>
+                <button type="button" className="danger" onClick={() => void handleUndoConfirmed()}>
+                  Restore files
+                </button>
+                <button type="button" onClick={() => setUndoConfirm(false)}>
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+
             {preview ? (
               <div className="preview">
                 <header>
@@ -688,6 +1339,22 @@ export function App() {
               </div>
             ) : null}
 
+            {workspace?.instructions && workspace.instructions.length > 0 ? (
+              <div className="instructions-line" aria-label="Loaded instruction files">
+                <span className="muted">Instructions:</span>{" "}
+                {workspace.instructions.map((f) => (
+                  <span key={f.path} className="chip" title={f.path}>
+                    {f.name} ({f.source})
+                  </span>
+                ))}
+                {workspace.instructionsTruncated ? (
+                  <span className="badge warn">truncated at 32 KB</span>
+                ) : null}
+              </div>
+            ) : null}
+
+            {planItems.length > 0 ? <PlanCard items={planItems} /> : null}
+
             <div className="conversation" aria-label="Conversation history" role="log">
               {chat.length === 0 ? (
                 <div className="empty">
@@ -714,6 +1381,24 @@ export function App() {
                 ))
               )}
             </div>
+
+            {diagnostics ? (
+              <div className="checks-line" aria-label="Diagnostics status">
+                Diagnostics:{" "}
+                {!diagnostics.detected ? (
+                  <span className="muted">no check detected in this workspace</span>
+                ) : diagnostics.status === "clean" ? (
+                  <span className="ok-text">{diagnostics.label} — clean</span>
+                ) : diagnostics.status === "errors" ? (
+                  <span className="error-text">
+                    {diagnostics.label} — {diagnostics.errorCount} error
+                    {diagnostics.errorCount === 1 ? "" : "s"}
+                  </span>
+                ) : (
+                  <span className="muted">{diagnostics.label} — check could not complete</span>
+                )}
+              </div>
+            ) : null}
 
             {lastResult ? (
               <div className="checks-line" aria-label="Run checks summary">
@@ -751,8 +1436,8 @@ export function App() {
               </div>
             ) : null}
 
-            {approvals.length > 0 ? (
-              <div className="approval-area" aria-label="Pending approvals">
+            {approvals.length > 0 || questions.length > 0 ? (
+              <div className="approval-area" aria-label="Pending approvals and questions">
                 {approvals.map((req) => (
                   <ApprovalCard
                     key={req.approvalId}
@@ -760,10 +1445,84 @@ export function App() {
                     onRespond={(id, ok) => void handleApproval(id, ok)}
                   />
                 ))}
+                {questions.map((req) => (
+                  <QuestionCard
+                    key={req.questionId}
+                    request={req}
+                    onRespond={(id, answer) => void handleQuestion(id, answer)}
+                  />
+                ))}
               </div>
             ) : null}
 
             <div className="composer">
+              {lastPlanText && mode === "plan" ? (
+                <div className="plan-ready" aria-label="Plan ready">
+                  <span className="small">
+                    The plan above is ready — switch to Build mode and run it as the task.
+                  </span>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void handleBuildPlan()}
+                    disabled={running !== null}
+                  >
+                    Build this plan
+                  </button>
+                </div>
+              ) : null}
+              {attachments.length > 0 ? (
+                <div className="attachment-chips" aria-label="Attachments">
+                  {attachments.map((a, i) => (
+                    <span key={i} className="attachment-chip">
+                      <span className="mono">{a.kind === "file" ? `@${a.path}` : a.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove attachment ${a.kind === "file" ? a.path : a.name}`}
+                        onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {slashQuery !== null && slashChoices.length > 0 ? (
+                <div className="mention-picker" role="listbox" aria-label="Slash commands">
+                  {slashChoices.map((c) => (
+                    <button
+                      key={`${c.source}:${c.name}`}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      aria-label={`Run slash command ${c.name}`}
+                      className="mention-item"
+                      onClick={() => pickSlashCommand(c)}
+                    >
+                      <span className="mono">/{c.name}</span>{" "}
+                      <span className="muted">{c.description}</span>{" "}
+                      <span className="badge">{c.source}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {mentionQuery !== null && mentionChoices.length > 0 ? (
+                <div className="mention-picker" role="listbox" aria-label="Mention a file">
+                  {mentionChoices.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      aria-label={`Mention ${f}`}
+                      className="mention-item mono"
+                      onClick={() => pickMention(f)}
+                    >
+                      @{f}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <div className="composer-main">
                 <label htmlFor="task-input" className="muted" style={{ margin: 0 }}>
                   Task
@@ -772,7 +1531,22 @@ export function App() {
                   id="task-input"
                   rows={2}
                   value={task}
-                  onChange={(e) => setTask(e.target.value)}
+                  onChange={(e) => {
+                    setTask(e.target.value);
+                    if (/(?:^|\s)@[^\s]*$/.test(e.target.value)) void ensureAllFiles();
+                  }}
+                  onPaste={(e) => {
+                    for (const item of [...e.clipboardData.items]) {
+                      if (item.type.startsWith("image/")) {
+                        const file = item.getAsFile();
+                        if (!file) continue;
+                        const reader = new FileReader();
+                        reader.onload = () =>
+                          addImageDataUrl(file.name || "pasted-image", String(reader.result));
+                        reader.readAsDataURL(file);
+                      }
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
@@ -781,11 +1555,33 @@ export function App() {
                   }}
                   placeholder={
                     workspace
-                      ? "Describe a task… (Enter to send, Shift+Enter for a new line)"
+                      ? mode === "plan"
+                        ? "Describe what to plan… (Plan mode is read-only, Enter to send)"
+                        : "Describe a task… (/ for commands, @ mentions a file, Enter to send)"
                       : "Open a workspace folder first"
                   }
                   disabled={!workspace}
                 />
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label="Attach files"
+                  onChange={(e) => {
+                    void handleAttachFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label="Attach a file or image"
+                  title="Attach a file or image"
+                  disabled={!workspace}
+                  onClick={() => attachInputRef.current?.click()}
+                >
+                  <IconPaperclip size={14} />
+                </button>
                 {running ? (
                   <button type="button" className="danger" onClick={() => void handleStop()}>
                     <IconStop size={14} />
@@ -804,6 +1600,26 @@ export function App() {
                 )}
               </div>
               <div className="composer-bottom">
+                <div className="mode-toggle" role="group" aria-label="Composer mode">
+                  <button
+                    type="button"
+                    aria-pressed={mode === "plan"}
+                    className={mode === "plan" ? "mode-active" : ""}
+                    onClick={() => void handleSetMode("plan")}
+                    title="Plan mode: read-only — the agent inspects and finishes with a written plan"
+                  >
+                    Plan
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={mode === "build"}
+                    className={mode === "build" ? "mode-active" : ""}
+                    onClick={() => void handleSetMode("build")}
+                    title="Build mode: full access under the approval policy"
+                  >
+                    Build
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="model-chip"
@@ -838,6 +1654,35 @@ export function App() {
                   <option value="high">Effort: High</option>
                 </select>
                 <span className="spacer" />
+                {(() => {
+                  const cw = contextInfo?.contextWindow ?? settings?.contextWindow ?? 32768;
+                  const tokens = contextInfo?.estimatedTokens ?? 0;
+                  const pct = contextInfo?.percent ?? 0;
+                  return (
+                    <span className="context-meter" aria-label="Context usage">
+                      <span className="context-bar" aria-hidden>
+                        <span
+                          className={`context-fill${pct >= 85 ? " high" : ""}`}
+                          style={{ width: `${Math.min(100, pct)}%` }}
+                        />
+                      </span>
+                      <span className="muted small">
+                        Context {tokens.toLocaleString()} / {cw.toLocaleString()} ({pct}%)
+                        {contextInfo?.providerTokens ? " · provider-reported" : " · estimated"}
+                        {contextInfo?.compacted ? " · compacted" : ""}
+                        {contextInfo?.compactionFailed ? " · compaction failed" : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost small"
+                        aria-label="Compact now"
+                        onClick={() => void handleCompactNow()}
+                      >
+                        Compact now
+                      </button>
+                    </span>
+                  );
+                })()}
                 <span className="muted small">Enter to send · Shift+Enter for a new line</span>
               </div>
               {pickerOpen && settings ? (
@@ -928,6 +1773,21 @@ export function App() {
               ) : null}
               {rightTab === "review" ? (
                 <div>
+                  {workspace?.instructions && workspace.instructions.length > 0 ? (
+                    <div className="instructions-panel" aria-label="Instruction files">
+                      <h2 className="section-title">Instructions (AGENTS.md)</h2>
+                      {workspace.instructions.map((f) => (
+                        <div key={f.path} className="small muted">
+                          <span className="mono">{f.name}</span> · {f.source} · {f.chars} chars
+                        </div>
+                      ))}
+                      {workspace.instructionsTruncated ? (
+                        <div className="small error-text">
+                          Combined instructions exceeded the 32 KB budget and were truncated.
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div className="row">
                     <h2 className="section-title" style={{ margin: 0, flex: 1 }}>
                       Review
@@ -991,6 +1851,8 @@ export function App() {
                   onSelect={(id) => void handleSelectSession(id)}
                   onClear={() => void handleClearHistory()}
                   onRefresh={() => void refreshSessions()}
+                  onResume={(id) => void handleResumeSession(id)}
+                  onExport={(id, format) => void handleExportSession(id, format)}
                 />
               ) : null}
             </div>

@@ -40,6 +40,36 @@ export const LIMITS = {
   maxAuditDetailChars: 2_000,
   /** Max characters of a skill body returned by one load_skill call. */
   maxSkillBodyChars: 24 * 1024,
+  /** Total character budget for loaded AGENTS.md instruction files (v1.3). */
+  instructionsBudgetChars: 32 * 1024,
+  /** Default provider-profile context window in tokens (v1.3). */
+  defaultContextWindow: 32768,
+  /** Max items in one update_plan call (v1.3). */
+  maxPlanItems: 50,
+  /** Max bytes of one attached/@mentioned file inlined into a run (v1.3). */
+  maxAttachmentBytes: 256 * 1024,
+  /** Max characters of one attached image's data URL (v1.3, ~8 MB binary). */
+  maxImageDataUrlChars: 11 * 1024 * 1024,
+  /** Max bytes web_fetch will read from a response body (v1.4). */
+  maxWebFetchBytes: 512 * 1024,
+  /** Timeout for one web_fetch / web_search request (v1.4). */
+  webTimeoutMs: 15_000,
+  /** Max results returned by one web_search call (v1.4). */
+  maxWebSearchResults: 8,
+  /** Max MCP servers the user can configure (v1.5). */
+  maxMcpServers: 20,
+  /** Timeout for one MCP request (initialize / list / call) (v1.5). */
+  mcpTimeoutMs: 30_000,
+  /** Iteration cap for a subagent (task tool) child run (v1.5). */
+  maxSubagentIterations: 8,
+  /** Max characters of one slash-command template body (v1.5). */
+  maxSlashCommandChars: 16_384,
+  /** Max per-turn auto-checkpoints kept per workspace (v1.6); oldest pruned. */
+  maxAutoCheckpointsPerWorkspace: 20,
+  /** Max messages persisted per session for resume (v1.4). */
+  maxStoredSessionMessages: 500,
+  /** Max characters of one persisted session message (v1.4). */
+  maxStoredMessageChars: 32_000,
 } as const;
 
 export function truncateText(text: string, maxChars: number): { text: string; truncated: boolean } {

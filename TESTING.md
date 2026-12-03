@@ -4,6 +4,41 @@ How to run the checks, and the **actual** verification status of the current
 build. This file is updated with real results after every milestone; a check
 is only ever listed as passed if it was run and passed.
 
+## Phase 3 — 2026-12-02 (v1.5.0)
+
+Gates (all local, this VM), run in order on the v1.5.0 tree:
+
+| Check                       | Result                                        |
+| --------------------------- | --------------------------------------------- |
+| `npm run format`            | PASS (tree prettier-formatted)                |
+| `npm run typecheck`         | PASS                                          |
+| `npm run typecheck:desktop` | PASS                                          |
+| `npx vitest run`            | **PASS — 23 test files, 261/261 tests** (244 pre-existing + 17 new in `tests/phase3.test.ts`) |
+| `npm run build`             | PASS                                          |
+| `npm run build:desktop`     | PASS (`out/main`, `out/preload`, `out/renderer`) |
+| `npm run build:preview`     | PASS (`out/preview`)                          |
+
+New coverage (`tests/phase3.test.ts`, 17 tests): MCP client against a
+fixture stdio MCP server written for the tests (`tests/fixtures/
+mcp-echo-server.mjs`) — connect/list/call, trust gating (untrusted
+denial, trusted auto, strict policy unit), `isError` → typed
+`MCP_ERROR`, crash → failed status + Restart; streamable-HTTP
+transport against a local stub endpoint; an end-to-end agent run
+calling an MCP tool. task tool: child session created with
+`parent_session_id`, audit linkage both ways, child never offered the
+task tool + nested call refused `LIMIT_EXCEEDED`, Plan-mode refusal,
+missing-provider typed failure. Slash commands: discovery
+(workspace-over-global), frontmatter, `$ARGUMENTS` expansion.
+Formatter: detection (dependency + config), format-after-edit with a
+fixture Prettier binary, failure non-fatal, `formatters.auto` off.
+Desktop: MCP settings validation/persistence/manager wiring +
+Restart and `listCommands` through `DesktopCore`.
+
+Not run: a real third-party MCP server and a real model (no endpoint
+on this VM) — the MCP coverage is the fixture/stub above, stated
+plainly. CI (GitHub Actions, Ubuntu + Windows) runs on push; this
+phase is committed locally only, per its instructions.
+
 ## Milestone 5 — 2026-12-01 (v1.0.0)
 
 Gates (all local, this VM):

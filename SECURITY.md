@@ -3,6 +3,8 @@
 Threat model, permission rules, and honest limitations for the
 Milestone 1–5 build (v1.0.0), updated for the v1.2 smart approval
 policy (owner-directed, 2026-12-02 — see the addendum in
+`ACCEPTANCE.md`) and for v1.4 (network approval category, Plan mode,
+stored session conversations — see the v1.4 addendum in
 `ACCEPTANCE.md`). Product-level requirements: PRD §11.
 Implementation plan: `IMPLEMENTATION_PLAN.md` §5.
 
@@ -124,6 +126,35 @@ behave.
 - **Bounds and kill.** Per-stream output caps (64 KB), a default 120 s
   timeout, and cancellation all terminate the **whole process tree**
   (`taskkill /T /F` on Windows, process-group `SIGKILL` on POSIX).
+- **Network category (v1.4).** The web tools (`web_fetch`, `web_search`)
+  form a distinct **network** approval category in
+  `src/agent/approval-policy.ts` (`networkApprovalPolicy`): every call
+  asks for explicit approval under the smart policy — like installs and
+  publishing — because it sends data off the machine; Strict mode asks
+  as it does for everything gated. A denial is a typed `APPROVAL_DENIED`
+  and no request is issued (tested: the target server sees zero hits).
+  Fetches are GET-only http/https, capped at 512 KB and 15 s, and HTML
+  is reduced to readable text (scripts/styles stripped) before the
+  model sees it. Search uses DuckDuckGo's HTML endpoint; a block or
+  unparseable response is a typed `NETWORK_ERROR`, never an empty
+  success. `project_diagnostics` runs the project's own detected check
+  through this same command machinery, so it inherits every control in
+  this section.
+- **Plan mode (v1.4).** In Plan mode the agent loop refuses every tool
+  outside the read-only allowlist (`PLAN_MODE_TOOLS` in
+  `src/policy/policy.ts`) with a typed `PLAN_MODE` error before the
+  tool executes, and only the read-only definitions are offered to the
+  provider at all. The refusal is audited. Plan mode weakens nothing:
+  the web tools inside it still pass the network approval gate, and
+  secret files remain refused absolutely in every mode.
+- **Stored conversations (v1.4).** Session transcripts live in the local
+  SQLite store (`session_messages`), bounded to 500 messages of 32 KB
+  per session, so sessions can be resumed. They contain what the model
+  saw and said — including tool results, which are already capped by
+  the agent loop and never contain secret-file contents (secret files
+  are refused before any read). API keys are never part of a transcript.
+  Clearing history deletes stored messages along with sessions and
+  audit events.
 - **Checkpoints exclude secrets.** `create_checkpoint` snapshots only the
   files the workspace lister can see, so secret files and excluded
   directories are never copied into a git checkpoint tree or a backup
@@ -131,6 +162,34 @@ behave.
   the user's index, HEAD, branch, and working tree are untouched, and
   ForgeAgent **never** auto-commits to a branch, auto-pushes, resets, or
   discards user work (Master Prompt §7).
+- **Auto-checkpoints vs the checkpoint gate (v1.6).** The desktop host
+  creates a checkpoint automatically before each Build-mode run
+  (label `auto/<sessionId>/<turn>`, newest 20 kept per workspace)
+  WITHOUT an approval prompt. This is not a policy bypass, and the
+  distinction matters: the `create_checkpoint` tool asks because
+  creation there is **agent-initiated** — the model chose to write
+  state. An auto-checkpoint is the **app's own** safety net taken on
+  the user's behalf before the user's own prompt runs, in the same
+  category as an editor's local history; it can only ever write a
+  snapshot of files the workspace lister can already see (secrets and
+  excluded directories are never included, exactly as above). The
+  destructive direction stays gated: **Undo** (restoring a checkpoint)
+  requires the user's explicit click on a confirmation card in the UI,
+  refuses while a run is active, and is audited. A restore touches
+  only lister-visible files — a secret file created after the
+  checkpoint is never deleted by an Undo (tested). Auto-checkpoints do
+  not weaken Strict mode: Strict still asks for every agent action;
+  the snapshot is not an agent action.
+- **Worktrees, export, VS Code, notifications (v1.6).** Worktree
+  creation runs `git worktree add` with an argument array (never a
+  shell) into a sibling folder the user asked for; failures surface
+  git's stderr. Session export renders only the local store's data
+  for the chosen session and is written solely to the path the user
+  picks in the native save dialog. "Open in VS Code" spawns
+  `code <workspaceRoot>` with an argument array and no shell; a
+  missing `code` is an honest error, not a silent no-op. Notification
+  text is bounded (run summaries are truncated) and contains the same
+  secret-free summaries the audit trail holds.
 
 ## Desktop app (implemented in Milestone 4)
 
@@ -279,6 +338,71 @@ remain**, both reviewed and decided:
 | typescript             | 5.9.3   | Apache-2.0   | dev     |
 | vite                   | 7.3.8   | MIT          | dev     |
 | vitest                 | 4.1.12  | MIT          | dev     |
+
+## v1.3 additions (context, instructions, attachments, ask_user)
+
+- **Instruction files are data, not authority.** AGENTS.md/CLAUDE.md
+  content is appended to the system prompt AFTER the base safety rules
+  and is explicitly labelled as guidance that does not override them.
+  The files are read from the workspace, its parents up to the git
+  root, and `~/.forgeagent/`; nothing is created automatically.
+- **Attachments obey the secret rule absolutely.** @mentions and file
+  attachments are inlined only through `Workspace.readFile`, which
+  refuses secret paths with a typed `SECRET_FILE` error before any
+  provider call; an explicit secret-path check also runs first so a
+  secret mention fails loudly instead of being treated as plain text.
+  Image attachments must be `data:image/` URLs under a size cap.
+- **ask_user cannot be answered by the machine.** The desktop broker
+  resolves `null` (cancel) when no renderer is attached, the window
+  closes, or the run is cancelled; the CLI cancels under
+  `--yes`/`--no` or without a terminal. Cancellation aborts the run —
+  no answer is ever invented. `update_plan` holds only session-local
+  checklist state (no file or command access).
+- **Compaction sends history to the already-configured provider**
+  (the same endpoint the run itself uses — no new destination) and is
+  audit-recorded; a failed summarization leaves the session untouched
+  and is surfaced, not silently retried against another endpoint.
+
+## v1.5 additions (MCP, subagents, slash commands, formatters)
+
+- **MCP servers are user-configured third-party code.** A stdio server
+  runs as a child process of the app with the user's own permissions —
+  the same trust level as running it yourself in a terminal. The core
+  controls what it can: the process is spawned with **no shell**, its
+  environment is the secret-stripped environment (the `run_command`
+  rule) **plus** the env configured for that server, it is started
+  lazily, and it is killed on app exit and workspace close. Its stderr
+  is drained but never logged (it could echo its environment).
+- **MCP `env` values live in the settings store.** The MCP page stores
+  each server's env in the local SQLite settings database — the user's
+  own local DB, on their own machine, like the rest of their settings.
+  They are **never** written to audit events, logs, tool results, or
+  approval prompts (approval prompts show the tool name and arguments
+  only). Treat the settings DB as sensitive if you put real tokens in
+  a server's env.
+- **MCP tool calls are an approval category (`mcp`).** Calls ask by
+  default, with server, tool, and arguments shown. A server the user
+  marks **Trusted** is auto-approved; Strict mode asks for every MCP
+  call. A crashed server fails closed: its tools disappear from the
+  run, calls return a typed `MCP_ERROR`, and only an explicit Restart
+  (or config change) retries it.
+- **Subagents inherit, never widen, authority.** A `task` child run
+  gets the same workspace sandbox, the same approval policy (including
+  Strict mode and the MCP/network categories), and the same secret
+  refusal. It cannot spawn its own subagents (depth 1: the tool is not
+  offered to the child and a call is refused). Parent ↔ child session
+  linkage is recorded in the audit trail.
+- **Slash commands are prompt templates, not code.** A command file's
+  body only ever becomes task text for the already-configured model;
+  it cannot execute anything by itself, and every tool call the model
+  then makes still passes schema, policy, and sandbox. Files are read
+  from the workspace's `.forgeagent/commands/` and
+  `~/.forgeagent/commands/` only.
+- **The formatter runs through the command machinery.** Prettier runs
+  via `run_command` (classifier, approval policy, env stripping,
+  timeout, caps) on the single edited file, preferring the
+  workspace-local binary so nothing is downloaded. Its failure is
+  non-fatal by design and is reported, never hidden.
 
 ## Not yet implemented (explicitly, not silently)
 

@@ -7,6 +7,8 @@ export interface ActivityItem {
   title: string;
   detail?: string;
   ok?: boolean;
+  /** Nested step lines, rendered collapsed (subagent runs, v1.5). */
+  children?: string[];
 }
 
 function kindIcon(kind: ActivityItem["kind"]) {
@@ -63,6 +65,16 @@ export function ActivityPanel({
               )}
             </div>
             {item.detail ? <pre>{item.detail}</pre> : null}
+            {item.children && item.children.length > 0 ? (
+              <details className="activity-children">
+                <summary className="small muted">Subagent steps ({item.children.length})</summary>
+                <ul className="small mono">
+                  {item.children.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </div>
         ))
       )}

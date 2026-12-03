@@ -7,6 +7,7 @@ import { z } from "zod";
 import { getGitStatus } from "../git/git.js";
 import { ForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
+import type { Workspace } from "../workspace/workspace.js";
 import type { Tool, ToolContext } from "./types.js";
 
 const schema = z.object({ message: z.string().min(1).max(200).optional() }).strict();
@@ -17,9 +18,14 @@ export type CheckpointData =
   | { id: string; kind: "git"; ref: string; commit: string; fileCount: number }
   | { id: string; kind: "backup"; location: string; fileCount: number };
 
-function checkpointId(): string {
+/** A fresh checkpoint id (timestamp + short random suffix). */
+export function newCheckpointId(): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return `${stamp}-${randomUUID().slice(0, 4)}`;
+}
+
+function checkpointId(): string {
+  return newCheckpointId();
 }
 
 interface GitRunResult {
@@ -74,8 +80,8 @@ interface CheckpointFile {
  * node_modules, .forgeagent, …) are never walked and secret files are
  * never listed — so a secret can never end up inside a checkpoint.
  */
-async function listCheckpointFiles(ctx: ToolContext): Promise<CheckpointFile[]> {
-  const { entries } = await ctx.workspace.listFiles(".", LIMITS.maxListEntries);
+async function listCheckpointFiles(workspace: Workspace): Promise<CheckpointFile[]> {
+  const { entries } = await workspace.listFiles(".", LIMITS.maxListEntries);
   const files: CheckpointFile[] = [];
   for (const e of entries) {
     if (e.type === "file") files.push({ path: e.path, size: e.size ?? 0 });
@@ -97,11 +103,11 @@ async function listCheckpointFiles(ctx: ToolContext): Promise<CheckpointFile[]> 
  * explicit git command (see README).
  */
 async function gitCheckpoint(
-  ctx: ToolContext,
+  workspace: Workspace,
   id: string,
   files: CheckpointFile[],
 ): Promise<CheckpointData> {
-  const root = ctx.workspace.root;
+  const root = workspace.root;
   const indexPath = join(tmpdir(), `forgeagent-index-${randomUUID()}`);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -144,11 +150,11 @@ async function gitCheckpoint(
  * the partial copy is removed and a typed error is returned.
  */
 async function backupCheckpoint(
-  ctx: ToolContext,
+  workspace: Workspace,
   id: string,
   files: CheckpointFile[],
 ): Promise<CheckpointData> {
-  const root = ctx.workspace.root;
+  const root = workspace.root;
   const location = `.forgeagent/checkpoints/${id}`;
   const destDir = join(root, ".forgeagent", "checkpoints", id);
   const manifestFiles: Array<{ path: string; bytes: number; sha256: string }> = [];
@@ -186,6 +192,25 @@ async function backupCheckpoint(
     throw err;
   }
   return { id, kind: "backup", location, fileCount: manifestFiles.length };
+}
+
+/**
+ * Creates one checkpoint snapshot with NO approval gate and NO audit —
+ * the shared machinery. The create_checkpoint TOOL wraps this with its
+ * approval gate (the agent asked, so the user decides); the desktop
+ * host's per-turn auto-checkpoints (v1.6) call it directly, because
+ * that safety net is the app's own action on the user's behalf, not an
+ * agent-initiated write. See SECURITY.md for the distinction.
+ */
+export async function createCheckpointSnapshot(
+  workspace: Workspace,
+  id: string,
+): Promise<CheckpointData> {
+  const files = await listCheckpointFiles(workspace);
+  const status = await getGitStatus(workspace.root);
+  return status.isRepo
+    ? gitCheckpoint(workspace, id, files)
+    : backupCheckpoint(workspace, id, files);
 }
 
 /**
@@ -228,12 +253,18 @@ export const createCheckpointTool: Tool<Input, CheckpointData> = {
     }
 
     const id = checkpointId();
-    const files = await listCheckpointFiles(ctx);
-    const status = await getGitStatus(ctx.workspace.root);
-    const data = status.isRepo
-      ? await gitCheckpoint(ctx, id, files)
-      : await backupCheckpoint(ctx, id, files);
+    const data = await createCheckpointSnapshot(ctx.workspace, id);
 
+    ctx.store.recordCheckpoint({
+      id: data.id,
+      sessionId: ctx.sessionId,
+      workspaceRoot: ctx.workspace.root,
+      label: "manual",
+      kind: data.kind,
+      ref: data.kind === "git" ? data.ref : null,
+      location: data.kind === "backup" ? data.location : null,
+      auto: false,
+    });
     ctx.store.recordAudit({
       sessionId: ctx.sessionId,
       kind: "tool_call",

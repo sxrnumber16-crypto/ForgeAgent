@@ -5,6 +5,7 @@ import {
   type AgentEventPush,
   type ApprovalRequestPush,
   type ForgeApi,
+  type QuestionRequestPush,
 } from "./shared/ipc-types.js";
 
 /**
@@ -34,8 +35,20 @@ const api: ForgeApi = {
   readFile: (relPath) => ipcRenderer.invoke(IPC.filesRead, { relPath }),
   gitStatus: () => ipcRenderer.invoke(IPC.gitStatus),
   gitDiff: (path) => ipcRenderer.invoke(IPC.gitDiff, path === undefined ? {} : { path }),
-  runAgent: (task, effort) =>
-    ipcRenderer.invoke(IPC.agentRun, effort === undefined ? { task } : { task, effort }),
+  runAgent: (task, effort, attachments, mode) =>
+    ipcRenderer.invoke(IPC.agentRun, {
+      task,
+      ...(effort === undefined ? {} : { effort }),
+      ...(attachments === undefined ? {} : { attachments }),
+      ...(mode === undefined ? {} : { mode }),
+    }),
+  setMode: (mode) => ipcRenderer.invoke(IPC.agentSetMode, { mode }),
+  resumeSession: (id) => ipcRenderer.invoke(IPC.sessionsResume, { id }),
+  listAllFiles: () => ipcRenderer.invoke(IPC.filesListAll),
+  compactNow: () => ipcRenderer.invoke(IPC.agentCompact),
+  respondQuestion: (questionId, answer) =>
+    ipcRenderer.invoke(IPC.questionRespond, { questionId, answer }),
+  onQuestionRequest: subscribe<QuestionRequestPush>(IPC.questionRequest),
   cancelAgent: (runId) => ipcRenderer.invoke(IPC.agentCancel, { runId }),
   respondApproval: (approvalId, approved) =>
     ipcRenderer.invoke(IPC.approvalRespond, { approvalId, approved }),
@@ -43,12 +56,24 @@ const api: ForgeApi = {
   listModels: () => ipcRenderer.invoke(IPC.providerListModels),
   scanProfile: (baseUrl) => ipcRenderer.invoke(IPC.providerScanProfile, { baseUrl }),
   listSkills: () => ipcRenderer.invoke(IPC.skillsList),
+  listCommands: () => ipcRenderer.invoke(IPC.commandsList),
+  mcpStatus: () => ipcRenderer.invoke(IPC.mcpStatus),
+  restartMcpServer: (name) => ipcRenderer.invoke(IPC.mcpRestart, { name }),
   appInfo: () => ipcRenderer.invoke(IPC.appInfo),
   getSettings: () => ipcRenderer.invoke(IPC.settingsGet),
   setSettings: (patch) => ipcRenderer.invoke(IPC.settingsSet, patch),
   setSessionApiKey: (apiKey) => ipcRenderer.invoke(IPC.providerSetSessionApiKey, { apiKey }),
   listSessions: () => ipcRenderer.invoke(IPC.sessionsList),
   getSession: (id) => ipcRenderer.invoke(IPC.sessionsGet, { id }),
+  newSession: () => ipcRenderer.invoke(IPC.sessionsNew),
+  undoState: () => ipcRenderer.invoke(IPC.checkpointUndoState),
+  undoLastTurn: () => ipcRenderer.invoke(IPC.checkpointUndo),
+  createWorktree: (path) =>
+    ipcRenderer.invoke(IPC.workspaceWorktree, path === undefined ? {} : { path }),
+  openInVsCode: () => ipcRenderer.invoke(IPC.workspaceOpenInVsCode),
+  exportSession: (id, format) => ipcRenderer.invoke(IPC.sessionsExport, { id, format }),
+  saveExportFile: (defaultName, content) =>
+    ipcRenderer.invoke(IPC.exportSave, { defaultName, content }),
   clearHistory: () => ipcRenderer.invoke(IPC.historyClear),
   listAudit: (limit) => ipcRenderer.invoke(IPC.auditList, { limit }),
   createCheckpoint: () => ipcRenderer.invoke(IPC.checkpointCreate),

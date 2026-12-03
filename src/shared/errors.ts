@@ -24,6 +24,10 @@ export type ErrorCode =
   | "GIT_ERROR"
   | "WORKSPACE_ERROR"
   | "ABORTED"
+  | "ASK_CANCELLED"
+  | "PLAN_MODE"
+  | "NETWORK_ERROR"
+  | "MCP_ERROR"
   | "INTERNAL";
 
 export class ForgeError extends Error {

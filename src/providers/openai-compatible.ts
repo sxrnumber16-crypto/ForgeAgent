@@ -19,6 +19,7 @@ export interface OpenAICompatibleOptions {
 }
 
 interface ChatCompletionBody {
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
   choices?: Array<{
     finish_reason?: string;
     message?: {
@@ -159,7 +160,17 @@ export class OpenAICompatibleProvider implements ModelProvider {
       model: this.model,
       messages: req.messages.map((m) => ({
         role: m.role,
-        content: m.content,
+        // Image attachments (v1.3) go as OpenAI-style content parts.
+        // A model that cannot accept images rejects the request; that
+        // provider error surfaces to the user — images are never
+        // silently dropped here.
+        content:
+          m.images && m.images.length > 0
+            ? [
+                { type: "text", text: m.content },
+                ...m.images.map((url) => ({ type: "image_url", image_url: { url } })),
+              ]
+            : m.content,
         ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
         ...(m.name ? { name: m.name } : {}),
       })),
@@ -228,6 +239,21 @@ export class OpenAICompatibleProvider implements ModelProvider {
       text: choice.message.content ?? null,
       toolCalls,
       ...(choice.finish_reason ? { finishReason: choice.finish_reason } : {}),
+      ...(body.usage
+        ? {
+            usage: {
+              ...(typeof body.usage.prompt_tokens === "number"
+                ? { promptTokens: body.usage.prompt_tokens }
+                : {}),
+              ...(typeof body.usage.completion_tokens === "number"
+                ? { completionTokens: body.usage.completion_tokens }
+                : {}),
+              ...(typeof body.usage.total_tokens === "number"
+                ? { totalTokens: body.usage.total_tokens }
+                : {}),
+            },
+          }
+        : {}),
     };
   }
 }

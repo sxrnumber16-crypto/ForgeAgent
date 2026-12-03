@@ -172,7 +172,10 @@ v1.0–v1.1 asked before every edit and command — see the addendum in
   deploys (`git push`, package publish, deploy tools — anything that
   leaves the machine), network uploads, disk/format tools,
   shutdown/reboot, credential access and environment dumps, commands
-  that reference paths outside the workspace, and checkpoints.
+  that reference paths outside the workspace, checkpoints, and — since
+  v1.4 — **network access by the web tools** (`web_fetch` / `web_search`
+  form their own *network* approval category: they ask before every
+  use, like installs).
 - **Any file access outside the workspace asks first**, with the exact
   absolute path and whether it is a read or a write; approving covers
   that single access only. **Secret files** (`.env`, `*.key`, `*.pem`,
@@ -239,6 +242,167 @@ Restoring a backup checkpoint: copy the files from
 `manifest.json` in that folder lists each file's SHA-256 so you can verify
 the copies.
 
+## Context, instructions, and asking (v1.3)
+
+- **AGENTS.md instructions.** On workspace open and per run, ForgeAgent
+  loads instruction files into the system prompt: the global
+  `~/.forgeagent/AGENTS.md` (never created automatically), any
+  `AGENTS.md` in parent directories up to the git root, and the
+  workspace-root `AGENTS.md` — or, only when the root has no
+  `AGENTS.md`, a root `CLAUDE.md`. Combined budget ~32 KB with an
+  explicit truncation note. The loaded files are listed in the
+  workspace header area and the Review tab — not invisible magic.
+- **Context meter + compaction.** The composer shows estimated context
+  usage (chars/4 heuristic, replaced by provider-reported usage when
+  the endpoint returns it) against the active profile's **context
+  window** (default 32768 tokens, editable per profile in Providers).
+  When a run starts past 85% of the window, older turns are summarized
+  by the active model into a single summary message (system + summary +
+  last 6 messages kept verbatim), the session is marked compacted, and
+  an audit event is recorded. A **Compact now** button does the same on
+  demand. If summarization fails, the run proceeds uncompacted and the
+  failure is shown — never hidden.
+- **@mentions + attachments.** Typing `@` in the composer opens a file
+  picker over the workspace files; choosing one adds a chip and inlines
+  the file's content into the run context. The attach button and image
+  paste add files too: text files behave like @mentions, images are
+  sent to the provider as image parts (a model that rejects images
+  surfaces that provider error — images are never silently dropped).
+  **Secret files can never be attached** — the same absolute refusal as
+  reading them applies, approval cannot override.
+- **`update_plan` tool (#14).** For multi-step tasks the agent keeps a
+  visible plan checklist (per-session), rendered as a card in the
+  conversation and mirrored in Activity.
+- **`ask_user` tool (#15).** The agent can pause and ask you a question
+  (up to 4 options plus optional free text) on a card above the
+  composer; your answer returns as the tool result. Cancelling the
+  question cancels the run. The CLI asks on stdin; with `--yes`/`--no`
+  or no terminal, the question is cancelled rather than guessed.
+
+## Diagnostics, web tools, Plan mode, and resume (v1.4)
+
+- **`project_diagnostics` tool (#16).** Auto-detects the workspace's
+  check — a package.json `typecheck` script first (`npm run typecheck`),
+  else a tsconfig plus the typescript dependency (`npx tsc --noEmit`),
+  else the project's lint script / eslint config — and runs it through
+  the same command machinery as `run_command` (smart approval policy,
+  sandbox, caps). When nothing is detected it says so honestly. After
+  **every applied edit** the agent runs it once automatically and feeds
+  failures into the bounded repair loop; a Diagnostics line in the
+  conversation and the Activity panel show "N errors / clean".
+- **Web tools (#17, #18).** `web_fetch {url}` returns a page's readable
+  text (HTML reduced to text, 512 KB cap, 15 s timeout); `web_search
+  {query}` returns DuckDuckGo's top 8 results (title/URL/snippet) and a
+  typed `NETWORK_ERROR` when DuckDuckGo blocks the request. Both are
+  **network-category** tools: they ask for approval before every use.
+- **Plan mode.** The composer's Plan | Build toggle is persisted per
+  session. In Plan mode the tool layer enforces read-only: only
+  list/read/search/manifest, `project_diagnostics`, the web tools,
+  `load_skill`, `update_plan`, and `ask_user` are available — edit,
+  command, and checkpoint calls are refused with a typed `PLAN_MODE`
+  error. The agent finishes with a written plan, and **Build this
+  plan** switches to Build mode and sends the plan as the task. CLI:
+  `forgeagent ask --plan`.
+- **Session resume.** Every run's conversation is stored with its
+  session (bounded: 500 messages, 32 KB each). History items and Home
+  recent sessions have **Resume**: the workspace reopens, the stored
+  conversation is restored into the UI, and new messages continue in
+  the same session. Sessions created before v1.4 have no stored
+  messages — Resume reopens them with an explicit audit-only notice
+  instead of a fake transcript. CLI: `forgeagent ask --resume
+  <sessionId>`.
+
+## Extensibility: MCP, subagents, slash commands, formatters (v1.5)
+
+- **MCP client (stdio + streamable HTTP).** Settings → **MCP** manages
+  servers — `{name, command, args[], env{}}` for a local stdio process,
+  or a URL for a streamable-HTTP endpoint — persisted in the settings
+  store. Servers start **lazily** on first use, are killed on app exit
+  and workspace close, and their tools are offered to the model
+  namespaced as `mcp__<server>__<tool>`. Calls are their own approval
+  category (**mcp**): they ask first, unless the server is marked
+  **Trusted** on the MCP page (Strict mode still asks). A crashed
+  server surfaces a typed `MCP_ERROR`, is marked **failed** on the MCP
+  page, and has a **Restart** action there. Server `env` values live
+  only in your local settings database — they are never written to the
+  audit trail or logs.
+- **`task` tool (#19) — subagents.** The agent can delegate a focused
+  sub-task to a child run of the same runner: its own session record
+  (a child of the current session, linked in the audit trail both
+  ways), the same workspace, provider, and approval policy — and **no
+  task tool**: depth is capped at 1. The child's final summary returns
+  as the tool result, and Activity shows the child's steps nested and
+  collapsed under the task row. Plan mode refuses the tool like every
+  other non-read-only tool.
+- **Slash commands.** Markdown prompt templates in
+  `<workspace>/.forgeagent/commands/*.md` and
+  `~/.forgeagent/commands/*.md` (the file name is the command name;
+  frontmatter carries the description; `$ARGUMENTS` in the body is
+  replaced by what you type after the command; a workspace command
+  shadows a global one). Typing `/` in the composer lists them
+  alongside the built-ins (`/compact`, `/checkpoint`, `/plan`,
+  `/build`); picking a custom command and sending expands it into the
+  task text. Settings → **Commands** shows the read-only list. The CLI
+  expands a leading `/name` in `ask` the same way.
+- **Formatters.** After a successful `apply_file_edit`, when the
+  workspace has Prettier (a config file, a `prettier` key, or the
+  dependency), Prettier runs on **just the edited file** through the
+  command machinery — the workspace-local binary when present, so
+  nothing is downloaded. Failure is non-fatal and noted in Activity
+  ("Formatted \<file\>" / "Formatter failed: …"). Toggle:
+  Settings → General → **Format files after edits** (`formatters.auto`,
+  default on).
+
+## Pro surface: undo, session tabs, worktrees, export, notifications (v1.6)
+
+- **Per-turn auto-checkpoints + Undo.** Before each Build-mode run the
+  desktop app snapshots the workspace with the checkpoint machinery
+  (labelled `auto/<sessionId>/<turn>`), keeping the newest **20** per
+  workspace. These do **not** ask for approval — they are the app's own
+  safety net, not an agent-initiated action (the agent-initiated
+  `create_checkpoint` tool still asks; see `SECURITY.md`). The
+  conversation header's **Undo last turn** button restores the files to
+  the newest auto-checkpoint of the current session — behind a
+  confirmation card, because restoring is destructive — consumes that
+  checkpoint (a second Undo targets the turn before), and appends a
+  note to the conversation. Restore writes back the checkpoint's file
+  set exactly: files created during the turn are removed, deleted
+  files come back, and secret files / excluded folders are never
+  touched (they are never in a checkpoint). Plan-mode runs take no
+  snapshot (Plan mode is read-only). A failed snapshot never blocks a
+  run — it is audited and shown in Activity, and Undo simply stays
+  unavailable for that turn.
+- **Session tabs.** The workspace view has a tab strip of open sessions
+  for the workspace: **New tab** starts a fresh session, each tab keeps
+  its own conversation, and closing a tab drops it from the strip (the
+  stored session stays in History). Runs remain **one at a time per
+  workspace** — the core refuses a second concurrent run with a clear
+  message, and tab switching/closing is disabled while a run is
+  active. Queuing was rejected on purpose: approvals and `ask_user`
+  questions are workspace-global, so a queued run starting later,
+  unattended, could surface approval cards the user no longer expects;
+  a clear refusal is the honest behaviour.
+- **Worktrees.** Home project rows and the workspace header offer
+  **Worktree**: `git worktree add` into a sibling folder
+  `<name>-wt-<branch>` on a new branch `forge/<slug>`, recorded in
+  recents and opened as its own project. Non-git workspaces get the
+  action disabled with a tooltip in the workspace header (and an
+  honest typed error from Home); git's own errors (taken folder,
+  existing branch, …) are surfaced verbatim.
+- **Session export.** From History and from a tab's **⋯** menu:
+  **Export as Markdown** (conversation + tool-summary table) or
+  **JSON** (structured session/messages/toolSummary), written to the
+  file you pick in the native save dialog — nowhere else.
+- **Notifications.** When a run completes, or an approval/question is
+  requested, **while the app window is not focused**, a system
+  notification is shown; clicking it focuses the window. Toggle:
+  Settings → General → **Notifications** (`ui.notifications`, default
+  on). Nothing is notified while you are looking at the app.
+- **Open in VS Code.** A header button spawns `code <workspaceRoot>`
+  (argument array, no shell). If `code` is not on PATH you get an
+  honest error saying so. There is deliberately **no** VS Code
+  extension in this release.
+
 ## Desktop app
 
 The desktop app is an Electron + React window over the **same** core the
@@ -268,7 +432,12 @@ What each part of the window does:
 - **Conversation (centre):** describe a task and Send (Enter sends,
   Shift+Enter adds a line). Agent messages, the final answer, and the
   run's checks summary (passed/failed with the real last exit code)
-  appear here, plus a Stop button while a run is active.
+  appear here, plus a Stop button while a run is active. The composer
+  also carries the v1.3 context meter with **Compact now**, `@` file
+  mentions with attachment chips, an attach button (text files inline;
+  images go to the model as image parts), the loaded-instructions line,
+  the agent's plan checklist card, and `ask_user` question cards
+  anchored above the composer next to approval cards.
 - **Approval cards:** whenever the smart approval policy needs a
   decision — an install or publish command, access outside the
   workspace, a checkpoint, or anything at all in Strict mode — a card
@@ -290,7 +459,9 @@ What each part of the window does:
 - **Settings (full screen):** provider profiles whose models are scanned
   automatically when a provider is added (per-model enable switches and
   Rescan under Providers; models grouped by provider under Models), a
-  Skills page for the bundled skills, the Safety page with the Strict
+  Skills page for the bundled skills, an **MCP** page for MCP servers
+  (add/remove, Trusted toggle, live status + Restart) and a read-only
+  **Commands** page for slash commands (both v1.5), the Safety page with the Strict
   mode toggle, the API key field,
   and the safety rules the core enforces, shown read-only because they
   are core behaviour, not UI preferences. The theme (dark/light) is
@@ -315,6 +486,10 @@ same way it does for the CLI.
   headless boot smoke, and renderer tests.
 - PRD Phase 5 optional extensions (other providers, browser automation,
   IDE integrations) are out of scope for the MVP and not implemented.
+- v1.6's VS Code support is the **Open in VS Code** button only — no
+  VS Code extension exists. System notifications are unit-tested with
+  a mocked Notification; whether an OS build displays them has not
+  been verified on a real desktop (same headless limit as above).
 
 ## Troubleshooting
 

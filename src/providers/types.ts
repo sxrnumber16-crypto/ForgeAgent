@@ -6,6 +6,12 @@
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /**
+   * Image attachments (data URLs) carried with this message (v1.3).
+   * Adapters send them as image parts; a provider/model that cannot
+   * accept images rejects the request and that error surfaces as-is.
+   */
+  images?: string[];
   /** For role="tool": the id of the tool call this message answers. */
   toolCallId?: string;
   /** For role="tool": the tool name. */
@@ -42,6 +48,8 @@ export interface CompletionResponse {
   text: string | null;
   toolCalls: ToolCallRequest[];
   finishReason?: string;
+  /** Provider-reported token usage, when the endpoint returned it (v1.3). */
+  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
 }
 
 export interface ConnectionReport {

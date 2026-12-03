@@ -7,6 +7,11 @@ import type {
   ToolCallRequest,
 } from "./types.js";
 
+function mockUsage(req: CompletionRequest): number {
+  const chars = req.messages.reduce((n, m) => n + m.content.length, 0);
+  return Math.ceil(chars / 4);
+}
+
 export type MockStep =
   | { type: "text"; text: string }
   | { type: "tool_calls"; calls: Array<{ name: string; arguments: unknown }> }
@@ -51,13 +56,13 @@ export class MockProvider implements ModelProvider {
       throw new ForgeError("PROVIDER_ERROR", step.message);
     }
     if (step.type === "text") {
-      return { text: step.text, toolCalls: [] };
+      return { text: step.text, toolCalls: [], usage: { totalTokens: mockUsage(req) } };
     }
     const toolCalls: ToolCallRequest[] = step.calls.map((c, i) => ({
       id: `mock_call_${i}`,
       name: c.name,
       arguments: c.arguments,
     }));
-    return { text: null, toolCalls };
+    return { text: null, toolCalls, usage: { totalTokens: mockUsage(req) } };
   }
 }

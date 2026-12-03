@@ -371,3 +371,22 @@ export function fileIcon(name: string): { Icon: (p: IconProps) => React.ReactNod
       return { Icon: IconFile, cls: "fi-generic" };
   }
 }
+
+export const IconPaperclip = makeIcon(
+  <>
+    <path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+  </>,
+);
+export const IconList = makeIcon(
+  <>
+    <path d="M8 6h13M8 12h13M8 18h13" />
+    <path d="m3.5 6 .01 0M3.5 12 .01 0M3.5 18 .01 0" strokeWidth="3" />
+  </>,
+);
+export const IconHelp = makeIcon(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4" />
+    <path d="M12 17h.01" strokeWidth="3" />
+  </>,
+);

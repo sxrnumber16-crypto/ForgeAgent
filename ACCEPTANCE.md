@@ -230,3 +230,172 @@ rewritten — it stands as the record of what was verified for v1.0.0.
 
 Criteria 2, 3, and 7 remain **NOT RUN** (real local model required),
 unchanged by this addendum.
+
+## Addendum — v1.3 context & loop fundamentals (2026-12-02)
+
+Phase 1 of the post-v1.2 roadmap, verified by `tests/phase1.test.ts`
+(21 tests) plus 4 new renderer tests in `tests/desktop-renderer.test.tsx`:
+
+- **AGENTS.md loading**: global + parent-chain (git root down) +
+  workspace root order; CLAUDE.md fallback only when no root AGENTS.md;
+  ~32 KB budget with truncation note; loaded files surfaced in the UI
+  (workspace instructions line + Review tab) and in `WorkspaceInfo`.
+- **Context meter + compaction**: chars/4 estimate, provider-reported
+  usage preferred when returned; per-profile `contextWindow` (default
+  32768, validated 1024–10,000,000, editable in Providers);
+  auto-compaction at run start past 85% (system + summary + last 6
+  messages verbatim, audit event, session marked compacted); manual
+  Compact now; summarization failure → run proceeds uncompacted with
+  the failure flagged on the result and in the audit log.
+- **@mentions + attachments**: mention extraction + inlining through
+  the sandboxed reader; secret files refused (`SECRET_FILE`) before
+  any provider call, for mentions and explicit attachments alike;
+  images sent as OpenAI-style image parts by the provider adapter.
+- **`update_plan` (#14)**: strict schema (≤50 items), per-session
+  PlanStore round-trip, checklist card rendering from tool results.
+- **`ask_user` (#15)**: answer returns as the tool result; cancel (or
+  no UI attached) aborts the run with stopReason `aborted`;
+  QuestionBroker mirrors the ApprovalBroker invariants (no default
+  answer, stale ids ignored, cancel-all on window close/run cancel).
+
+Honest limits: compaction and ask_user are verified with the scripted
+mock provider and broker unit tests, not a real model (criteria 2, 3, 7
+remain NOT RUN, unchanged). Token counts are estimates unless the
+endpoint reports usage. Session history for compaction lives in the
+desktop main process / single CLI invocation — it is not persisted to
+SQLite across app restarts.
+
+## Addendum — v1.4 coding power (2026-12-02)
+
+Verified by 31 new tests in `tests/phase2.test.ts` (27) and
+`tests/desktop-renderer.test.tsx` (4 new):
+
+- **Diagnostics (#16)**: detection matrix (typecheck script →
+  `npm run typecheck`; tsconfig + typescript dependency →
+  `npx tsc --noEmit`; lint script; eslint config; empty workspace →
+  no check, reported honestly). The tool runs the detected check
+  through run_command and reports clean/errors with an error count.
+  Post-edit integration: a scripted provider proposes + applies an
+  edit, the automatic diagnostics run feeds a "passed"/"FAILED … error
+  TS2304" note back into the conversation, and the checks summary +
+  repair-loop counters follow the real outcome.
+- **Web tools (#17, #18)**: tested against a local stub HTTP server
+  only — no live internet in tests. HTML→text strips scripts/styles
+  and decodes entities; the 512 KB cap truncates with `bytes` reported;
+  a denied network approval issues zero requests; non-http URLs are
+  INVALID_INPUT; search parses the DuckDuckGo result markup (redirect
+  hrefs unwrapped, snippets paired) via the `FORGEAGENT_SEARCH_URL`
+  override, and a 403 from the endpoint is a typed NETWORK_ERROR.
+- **Plan mode**: a scripted provider's apply_file_edit and run_command
+  calls are refused with PLAN_MODE (file untouched, refusal audited),
+  list_files still works, and the provider is only offered the
+  read-only tool definitions. Renderer: the toggle persists via
+  setMode, runs carry the mode, and a finished plan offers "Build this
+  plan", which re-runs in Build mode with the plan as the task.
+- **Session resume**: store round-trip (system messages dropped, 500 ×
+  32 KB bounds, clearHistory removes messages); DesktopCore resume
+  restores messages + the per-session persisted mode across instances
+  and reports pre-v1.4 sessions as audit-only (`hasMessages: false`);
+  CLI `ask` saves its session id + messages and `--resume` reloads
+  them (unknown id → NOT_FOUND, exit 1); `ask --plan` runs in Plan
+  mode.
+
+Honest limits: as before, everything is verified with scripted/mock
+providers and a stub HTTP server, not a real model or the live
+DuckDuckGo endpoint (criteria 2, 3, 7 remain NOT RUN, unchanged).
+Diagnostics error counts are line-based heuristics over the check's
+output (exact for tsc-style `error TS####` lines); the authoritative
+signal is the check's exit code. The web_search endpoint override
+(`FORGEAGENT_SEARCH_URL`) exists for mirrors/testing; the default is
+DuckDuckGo's HTML endpoint, which may block automated requests — that
+case surfaces as NETWORK_ERROR by design.
+
+## Addendum — v1.5 extensibility (2026-12-02)
+
+Verified by 17 new tests in `tests/phase3.test.ts`:
+
+- **MCP client**: against a fixture MCP server written for the tests
+  (a local Node script speaking stdio JSON-RPC with `echo` and `fail`
+  tools): connect + initialize + tools/list, namespaced definitions
+  (`mcp__echo__echo`), a successful call, an `isError` result as a
+  typed `MCP_ERROR`, trust gating (untrusted + denied user →
+  `APPROVAL_DENIED` with nothing executed; trusted + denied user →
+  auto-approved and executed; Strict-mode policy unit), and the crash
+  path (server exits at start → marked failed with the typed error,
+  calls fail `MCP_ERROR`, Restart retries). The streamable-HTTP
+  transport is covered against a local stub HTTP MCP endpoint
+  (initialize/list/call with session header). An end-to-end agent run
+  with a scripted provider calls an MCP tool and is offered its
+  definition alongside the static tools. Desktop: settings validation
+  (bad names with `__`, unknown fields, http-without-url refused),
+  persistence, manager wiring, and Restart through `DesktopCore`.
+- **task tool (#19)**: a scripted parent delegates; the child session
+  is created with `parent_session_id` set, audit events link both
+  sessions, the child's summary returns as the tool result, the child
+  is never offered the task tool and its attempted nested call is
+  refused `LIMIT_EXCEEDED`; in Plan mode the tool is refused
+  `PLAN_MODE` and no child is spawned. Registry count is now 19.
+- **Slash commands**: discovery from workspace + global dirs
+  (workspace wins a name clash), frontmatter description parsing, and
+  `$ARGUMENTS` expansion (including the no-placeholder append rule);
+  `DesktopCore.listCommands` merges built-ins with custom commands.
+- **Formatters**: detection by dependency and by config file; a
+  fixture project with a local Prettier binary is formatted after
+  `apply_file_edit` (file content gains the formatter's marker, a
+  "formatted" Activity event fires); a failing formatter leaves the
+  edit applied, finishes the run, and reports the failure to the model
+  and Activity; `formatters.auto` off runs nothing.
+
+Honest limits: the MCP fixture is a minimal echo server, not a real
+third-party MCP server; the HTTP stub implements plain-JSON responses
+(SSE response parsing is implemented but only exercised by code path,
+not by a stub). Everything remains verified with scripted/mock
+providers — criteria 2, 3, 7 are still NOT RUN, unchanged.
+
+## Addendum — v1.6 pro surface (2026-12-02)
+
+Verified by 20 new tests (`tests/phase4.test.ts`,
+`tests/desktop-phase4.test.tsx`):
+
+- **Auto-checkpoints + Undo**: creation with the label
+  `auto/<sessionId>/<turn>` and NO approval handler involved (the
+  app's own safety net — see SECURITY.md for the distinction from the
+  agent-initiated tool); pruning to the newest 20 per workspace with
+  the pruned snapshots deleted from disk; restore round-trips in both
+  git and backup workspaces (edits reverted, post-checkpoint files
+  deleted, deleted files restored, HEAD/branch untouched, a `.env`
+  created after the checkpoint surviving a restore); a DesktopCore
+  integration test proving a Build-mode run takes its checkpoint
+  BEFORE the provider is called, Undo consumes the checkpoint,
+  refuses with `NOT_FOUND` when none exists, and appends + persists
+  the conversation note.
+- **Session tabs (renderer)**: new tab starts with an empty
+  conversation, switching back restores the first tab's cached
+  conversation; Undo shows its confirmation card before any restore
+  call; the tab menu exports Markdown + JSON through the bridge.
+  Concurrent-run UX: **refused, not queued** — one run per workspace,
+  tab switching/closing disabled mid-run (rationale in README).
+- **Worktrees**: against a fixture git repo — sibling
+  `<name>-wt-<branch>` folder on branch `forge/<slug>`, contents
+  present, recorded in recents; non-git refusal is a typed
+  `WORKSPACE_ERROR`; a pre-existing `forge/<slug>` branch surfaces
+  git's own error as `GIT_ERROR`.
+- **Export**: Markdown carries the conversation + the tool-summary
+  table (exact call/ok/failed counts from the audit trail); JSON
+  parses to the documented shape (`exportVersion: 1`); unknown
+  sessions and bad formats are typed errors.
+- **Notifications**: the pure trigger rule (enabled AND unfocused)
+  and the gate with a mocked Notification (suppressed while focused,
+  shown while unfocused, click focuses the window); the core fires
+  the sink for approvals and run completions, and the
+  `ui.notifications` toggle suppresses it.
+- **VS Code**: with `code` removed from PATH, `openInVsCode` returns
+  the honest "not found on PATH" error.
+
+Honest limits: notifications are verified with mocks only (no real
+OS notification was displayed headlessly); the VS Code success path
+(spawning a real `code`) is not exercised on this machine; tab state
+is per-workspace in the renderer with the core's stored messages as
+the backing store — two tabs of the same workspace share the core's
+single run slot by design. Criteria 2, 3, 7 remain NOT RUN,
+unchanged.
