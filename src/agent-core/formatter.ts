@@ -67,22 +67,34 @@ export async function detectPrettier(workspaceRoot: string): Promise<boolean> {
  * Runs Prettier on one workspace-relative file. Prefers the
  * workspace-local binary (node_modules/.bin/prettier) so nothing is
  * ever downloaded; falls back to `npx prettier` when the dependency is
- * declared but the local binary is missing.
+ * declared but the local binary is missing. On Windows npm installs
+ * both a `prettier.cmd` batch shim and the extensionless shim, and
+ * either may be the one present — both are probed (run_command's
+ * Windows spawn resolution runs whichever it gets as the Node entry
+ * the shim wraps; see resolveSpawnTarget in tools/run-command.ts).
  */
 export async function runFormatter(ctx: ToolContext, relPath: string): Promise<FormatterOutcome> {
   if (!(await detectPrettier(ctx.workspace.root))) {
     return { status: "skipped", file: relPath, message: "no Prettier detected in this workspace" };
   }
-  const binRel =
-    process.platform === "win32" ? "node_modules/.bin/prettier.cmd" : "node_modules/.bin/prettier";
-  const hasBin = await exists(join(ctx.workspace.root, binRel));
+  const binCandidates =
+    process.platform === "win32"
+      ? ["node_modules/.bin/prettier.cmd", "node_modules/.bin/prettier"]
+      : ["node_modules/.bin/prettier"];
+  let binRel: string | null = null;
+  for (const candidate of binCandidates) {
+    if (await exists(join(ctx.workspace.root, candidate))) {
+      binRel = candidate;
+      break;
+    }
+  }
   const tool = getTool("run_command");
   if (!tool) {
     return { status: "failed", file: relPath, message: "run_command tool is not registered" };
   }
   const result = await runTool(tool, ctx, {
-    command: hasBin ? binRel : "npx",
-    args: hasBin ? ["--write", relPath] : ["prettier", "--write", relPath],
+    command: binRel ?? "npx",
+    args: binRel ? ["--write", relPath] : ["prettier", "--write", relPath],
     reason: "formatter: Prettier after apply_file_edit",
   });
   if (!result.ok) {

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { approveAllApprovals, type ApprovalHandler } from "../src/policy/policy.js";
@@ -17,7 +17,12 @@ export interface TempWorkspace {
 export async function makeTempWorkspace(
   files: Record<string, string> = {},
 ): Promise<TempWorkspace> {
-  const root = await mkdtemp(join(tmpdir(), "forgeagent-test-"));
+  // Canonicalise the root the same way the product does (Workspace.open
+  // realpaths every root). On Windows runners tmpdir() hands back the
+  // 8.3 short form (C:\Users\RUNNER~1\...) while realpath yields the
+  // long form — tests that compare a product-returned root against
+  // ws.root must compare canonical-to-canonical.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "forgeagent-test-")));
   for (const [rel, content] of Object.entries(files)) {
     const abs = join(root, rel);
     await mkdir(dirname(abs), { recursive: true });

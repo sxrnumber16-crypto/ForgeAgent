@@ -2,6 +2,38 @@
 
 User-visible changes to ForgeAgent.
 
+## [1.6.1] — 2026-12-03 — Windows fixes
+
+- **Windows: diagnostics, formatter, and MCP servers work again.**
+  The Windows CI job failed 8 tests that passed on Linux, all from
+  one family of causes: ForgeAgent spawns everything with
+  `shell: false`, but on Windows `npm`, `npx` and every
+  `node_modules/.bin` tool are `.cmd` batch shims, which Node refuses
+  to spawn without a shell since the CVE-2024-27980 fix
+  (`spawn EINVAL`). A shared Windows spawn resolution
+  (`resolveSpawnTarget` in `src/tools/run-command.ts`) now locates
+  the executable (PATH/PATHEXT for bare names, the working directory
+  for path commands — never the working directory for bare names) and
+  runs a Node.js shim as `node <the shim's own JS entry>` — exactly
+  what the shim itself would have executed, still with no shell. A
+  genuine batch program that wraps no Node entry is refused with a
+  typed error instead of being rerouted through cmd.exe. This fixes
+  `project_diagnostics` and the post-edit repair loop (which run
+  `npm`/`npx`), the post-edit Prettier formatter (which also probes
+  the extensionless `.bin/prettier` shim on Windows now), and MCP
+  stdio servers configured with shim commands such as `npx …` (the
+  MCP client uses the same resolution). "Open in VS Code" goes
+  through the same resolution, so the button no longer reports
+  `code` as missing on Windows when VS Code is installed.
+- **Test fixes (no assertions weakened):** the temp-workspace helper
+  canonicalises its root with `realpath`, matching how the product
+  canonicalises every workspace root — on Windows runners `tmpdir()`
+  returns the 8.3 short form (`C:\Users\RUNNER~1\...`) while the
+  product returns the long form, which failed one session-resume
+  comparison; and the process-spawning tests in `phase3.test.ts` got
+  the same 30 s timeout the phase 2 spawn tests already used, for
+  Windows process-start latency.
+
 ## [1.6.0] — 2026-12-02 — Pro surface
 
 - **Per-turn auto-checkpoints + Undo**: before each Build-mode run,

@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 import { denyAllApprovals } from "../src/policy/policy.js";
 import { LIMITS } from "../src/shared/limits.js";
 import { getTool } from "../src/tools/registry.js";
-import { classifyCommand, type RunCommandData } from "../src/tools/run-command.js";
+import {
+  classifyCommand,
+  resolveSpawnTarget,
+  shimJsEntryFromText,
+  type RunCommandData,
+} from "../src/tools/run-command.js";
 import { runTool } from "../src/tools/types.js";
 import { makeContext, makeTempWorkspace } from "./helpers.js";
 
@@ -210,5 +215,72 @@ describe("classifyCommand", () => {
     expect(npmInstall.level).toBe("elevated");
     expect(npmInstall.categories).toContain("install");
     expect(classifyCommand("node", ["-e", "console.log(1)"]).level).toBe("standard");
+  });
+});
+
+describe("Windows spawn resolution helpers (v1.6.1)", () => {
+  // The win32 branch of resolveSpawnTarget cannot execute on this
+  // platform, but the shim formats it depends on are pinned here with
+  // the real texts npm generates on Windows.
+  const PRETTIER_CMD = [
+    "@ECHO off",
+    "GOTO start",
+    ":find_dp0",
+    "SET dp0=%~dp0",
+    "EXIT /b",
+    ":start",
+    "SETLOCAL",
+    "CALL :find_dp0",
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ") ELSE (",
+    '  SET "_prog=node"',
+    "  SET PATHEXT=%PATHEXT:;.JS;=;%",
+    ")",
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\..\\prettier\\bin\\prettier.cjs" %*',
+    "",
+  ].join("\r\n");
+
+  const NPM_CMD = [
+    "@ECHO OFF",
+    "SETLOCAL",
+    'SET "NODE_EXE=%~dp0\\node.exe"',
+    'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+    'SET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"',
+    '"%NODE_EXE%" "%NPM_CLI_JS%" %*',
+    "",
+  ].join("\r\n");
+
+  const PRETTIER_SH =
+    '#!/bin/sh\nbasedir=$(dirname "$0")\n' +
+    '"$basedir/node" "$basedir/../prettier/bin/prettier.cjs" "$@"\n';
+
+  it("extracts the JS entry from an npm-generated .cmd shim", () => {
+    expect(shimJsEntryFromText(PRETTIER_CMD)).toBe("..\\prettier\\bin\\prettier.cjs");
+  });
+
+  it("prefers the invoked entry (npm-cli.js) over earlier SET-line entries", () => {
+    expect(shimJsEntryFromText(NPM_CMD)).toBe("node_modules\\npm\\bin\\npm-cli.js");
+  });
+
+  it("extracts the JS entry from the POSIX sh shim npm writes alongside", () => {
+    expect(shimJsEntryFromText(PRETTIER_SH)).toBe("../prettier/bin/prettier.cjs");
+  });
+
+  it("returns null for a batch file that wraps no Node entry", () => {
+    expect(shimJsEntryFromText("@ECHO OFF\r\necho hello\r\n")).toBeNull();
+  });
+
+  it("resolveSpawnTarget is a pass-through off Windows", async () => {
+    const target = await resolveSpawnTarget("npm", ["run", "typecheck"], {
+      cwd: "/tmp",
+      env: process.env,
+    });
+    if (process.platform === "win32") {
+      // On Windows the bare name must resolve away from the .cmd shim.
+      expect(target.command.toLowerCase()).not.toBe("npm");
+    } else {
+      expect(target).toEqual({ command: "npm", args: ["run", "typecheck"] });
+    }
   });
 });

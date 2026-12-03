@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import {
   commandApprovalPolicy,
@@ -285,6 +285,205 @@ export function buildChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.P
   return env;
 }
 
+export interface SpawnTarget {
+  command: string;
+  args: string[];
+  /** Extra environment variables the resolved spawn needs (Electron-as-node). */
+  envPatch?: Record<string, string>;
+}
+
+/** First existing regular file among the candidates, else null. */
+async function firstExistingFile(candidates: string[]): Promise<string | null> {
+  for (const candidate of candidates) {
+    try {
+      const st = await stat(candidate);
+      if (st.isFile()) return candidate;
+    } catch {
+      // Not there (or not stat-able): keep looking.
+    }
+  }
+  return null;
+}
+
+function windowsPathDirs(env: NodeJS.ProcessEnv): string[] {
+  const raw = env["PATH"] ?? env["Path"] ?? "";
+  return raw
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function windowsPathExts(env: NodeJS.ProcessEnv): string[] {
+  const raw = env["PATHEXT"] ?? env["PathExt"] ?? ".COM;.EXE;.BAT;.CMD";
+  const exts = raw
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .map((s) => (s.startsWith(".") ? s : `.${s}`));
+  return exts.length > 0 ? exts : [".COM", ".EXE", ".BAT", ".CMD"];
+}
+
+/**
+ * Locates the executable file a Windows command refers to. A command with
+ * a directory component is resolved against the working directory; a bare
+ * name is searched through PATH only (never the working directory — a
+ * workspace must not be able to plant a fake `npm.exe`), trying PATHEXT
+ * extensions per directory, matching Windows' own search order.
+ */
+async function findWindowsExecutable(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  const base = basename(command);
+  const hasExt = /\.[^\\/]+$/.test(base);
+  const names = hasExt
+    ? [base]
+    : [...windowsPathExts(env).map((e) => base + e.toLowerCase()), base];
+  if (/[\\/]/.test(command)) {
+    const dir = dirname(isAbsolute(command) ? command : join(cwd, command));
+    return firstExistingFile(names.map((n) => join(dir, n)));
+  }
+  const candidates: string[] = [];
+  for (const dir of windowsPathDirs(env)) {
+    for (const name of names) candidates.push(join(dir, name));
+  }
+  return firstExistingFile(candidates);
+}
+
+// Batch references the shim's folder as %dp0%\ (plain) or %~dp0\
+// (tilde form — note it has no closing %). Both are matched.
+const CMD_SHIM_JS = /%~?dp0%?\\([^"\r\n]+?\.(?:cjs|mjs|js))"/gi;
+const SH_SHIM_JS = /"\$basedir\/([^"\r\n]+?\.(?:cjs|mjs|js))"/gi;
+
+/**
+ * Extracts the JavaScript entry a Node.js shim invokes, as a path
+ * relative to the shim's own directory. npm's `.cmd` shims reference it
+ * via `%dp0%` (`"%dp0%\..\pkg\bin\entry.cjs"`, or inside a quoted SET
+ * assignment); the POSIX `sh` shims npm writes alongside use
+ * `"$basedir/../pkg/bin/entry.cjs"`. When several entries appear
+ * (npm.cmd names npm-prefix.js in a SET line before npm-cli.js), the
+ * LAST one wins — the actual invocation is what runs the tool.
+ * Pure and exported for tests.
+ */
+export function shimJsEntryFromText(text: string): string | null {
+  let found: string | null = null;
+  for (const re of [CMD_SHIM_JS, SH_SHIM_JS]) {
+    re.lastIndex = 0;
+    for (const m of text.matchAll(re)) {
+      if (m[1]) found = m[1];
+    }
+  }
+  return found;
+}
+
+/** The Node executable to run a shim's JS entry with. */
+async function nodeExecutableFor(shimDir: string): Promise<SpawnTarget> {
+  // Mirrors the shims' own logic: a node.exe sitting next to the shim
+  // (the standard Node install layout, where npm.cmd lives) wins.
+  const sibling = join(shimDir, "node.exe");
+  if (await firstExistingFile([sibling])) return { command: sibling, args: [] };
+  // Under Electron, process.execPath is the app binary; ELECTRON_RUN_AS_NODE
+  // makes it behave as plain Node. Under plain Node (CLI, tests) it IS node.
+  const versions = process.versions as NodeJS.ProcessVersions & { electron?: string };
+  if (versions.electron) {
+    return { command: process.execPath, args: [], envPatch: { ELECTRON_RUN_AS_NODE: "1" } };
+  }
+  return { command: process.execPath, args: [] };
+}
+
+/** Resolves a Node.js shim file (.cmd/.bat or extensionless) to its JS entry. */
+async function nodeShimEntry(shimFile: string): Promise<string | null> {
+  const shimDir = dirname(shimFile);
+  const base = basename(shimFile)
+    .toLowerCase()
+    .replace(/\.(cmd|bat)$/i, "");
+  // npm/npx are bundled with Node at a deterministic location relative
+  // to their .cmd shims — in the Node install dir AND in a standalone
+  // %APPDATA%\npm install the layout is node_modules/npm/bin/<tool>-cli.js.
+  if (base === "npm" || base === "npx") {
+    const entry = join(
+      shimDir,
+      "node_modules",
+      "npm",
+      "bin",
+      base === "npm" ? "npm-cli.js" : "npx-cli.js",
+    );
+    if (await firstExistingFile([entry])) return entry;
+  }
+  let text: string;
+  try {
+    text = (await readFile(shimFile)).subarray(0, 64 * 1024).toString("utf8");
+  } catch {
+    return null;
+  }
+  if (!/\.(cmd|bat)$/i.test(shimFile)) {
+    // An extensionless file whose shebang names node IS the script
+    // (hand-written .bin tools, test fixtures). An npm `sh` shim instead
+    // points at the real entry, extracted below.
+    const firstLine = text.split("\n", 1)[0] ?? "";
+    if (/^#!.*\bnode\b/.test(firstLine) && !/^#!.*\b(?:sh|bash|zsh)\b/.test(firstLine)) {
+      return shimFile;
+    }
+  }
+  const rel = shimJsEntryFromText(text);
+  if (!rel) return null;
+  const entry = join(shimDir, rel);
+  return (await firstExistingFile([entry])) ? entry : null;
+}
+
+/**
+ * Windows spawn resolution (v1.6.1). ForgeAgent always spawns with
+ * `shell: false` — arguments are never interpreted by a shell. On
+ * Windows that collides with how the Node ecosystem is installed:
+ * `npm`, `npx` and every `node_modules/.bin` tool are `.cmd` batch
+ * shims, and since the CVE-2024-27980 fix Node refuses to spawn
+ * `.cmd`/`.bat` files without a shell (`spawn EINVAL`). The commands
+ * therefore failed to START on Windows while working on Linux, where
+ * the same shims are kernel-executed shebang scripts.
+ *
+ * The fix keeps `shell: false` and resolves instead:
+ *  - a real `.exe`/`.com` is spawned directly;
+ *  - a Node.js shim (npm, npx, .bin tools) is run as
+ *    `node <the shim's own JS entry>` — exactly what the shim itself
+ *    would have executed;
+ *  - a genuine batch program (not a Node shim) is refused with a typed
+ *    error: it cannot run without a shell, and ForgeAgent never uses
+ *    one. Nothing is silently rerouted through cmd.exe.
+ * On every other platform this is a pass-through.
+ */
+export async function resolveSpawnTarget(
+  command: string,
+  args: string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv },
+): Promise<SpawnTarget> {
+  if (process.platform !== "win32") return { command, args };
+  if (/\.(exe|com)$/i.test(command)) return { command, args };
+  const found = await findWindowsExecutable(command, opts.cwd, opts.env);
+  if (!found) return { command, args }; // spawn produces its usual ENOENT
+  if (/\.(exe|com)$/i.test(found)) return { command: found, args };
+  const isBatch = /\.(cmd|bat)$/i.test(found);
+  const isExtensionless = !/\.[^\\/]+$/.test(basename(found));
+  if (isBatch || isExtensionless) {
+    const entry = await nodeShimEntry(found);
+    if (entry) {
+      const node = await nodeExecutableFor(dirname(found));
+      return {
+        command: node.command,
+        args: [entry, ...args],
+        ...(node.envPatch ? { envPatch: node.envPatch } : {}),
+      };
+    }
+    if (isBatch) {
+      throw new ForgeError(
+        "COMMAND_ERROR",
+        `"${command}" resolved to the Windows batch file ${found}, which is not a Node.js shim. ForgeAgent never runs commands through a shell, and batch files cannot run without one — run the underlying .exe or script instead.`,
+      );
+    }
+  }
+  return { command: found, args };
+}
+
 /** Kills a spawned process and its whole tree, on both Windows and POSIX. */
 function killProcessTree(child: ChildProcess): void {
   if (child.pid === undefined) return;
@@ -490,12 +689,18 @@ export const runCommandTool: Tool<Input, RunCommandData> = {
       }
     }
 
+    // Windows: resolve npm/npx/.bin batch shims to the Node entry they
+    // wrap (see resolveSpawnTarget) — still `shell: false` throughout.
+    const childEnv = buildChildEnv();
+    const target = await resolveSpawnTarget(input.command, args, { cwd: cwdAbs, env: childEnv });
+    const spawnEnv = target.envPatch ? { ...childEnv, ...target.envPatch } : childEnv;
+
     const startedAt = new Date();
     const result = await new Promise<RunCommandData>((resolvePromise, rejectPromise) => {
-      const child = spawn(input.command, args, {
+      const child = spawn(target.command, target.args, {
         cwd: cwdAbs,
         shell: false,
-        env: buildChildEnv(),
+        env: spawnEnv,
         // Own process group on POSIX so the timeout can kill the tree.
         detached: process.platform !== "win32",
         windowsHide: true,

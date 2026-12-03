@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { ForgeError } from "../shared/errors.js";
 import { LIMITS } from "../shared/limits.js";
-import { buildChildEnv } from "../tools/run-command.js";
+import { buildChildEnv, resolveSpawnTarget } from "../tools/run-command.js";
 import type { McpServerConfig, McpToolInfo } from "./types.js";
 
 /**
@@ -275,9 +275,25 @@ export class McpClient {
         ...buildChildEnv(),
         ...(this.config.env ?? {}),
       };
-      const child = spawn(command, this.config.args ?? [], {
+      // Windows: configured commands are commonly `npx …` / npm .bin
+      // shims, which are .cmd batch files that cannot be spawned with
+      // shell: false — resolve them to the Node entry they wrap, the
+      // same way run_command does (still no shell anywhere).
+      let target;
+      try {
+        target = await resolveSpawnTarget(command, this.config.args ?? [], {
+          cwd: process.cwd(),
+          env,
+        });
+      } catch (err) {
+        throw new ForgeError(
+          "MCP_ERROR",
+          `MCP server "${this.config.name}" failed to start (${command}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const child = spawn(target.command, target.args, {
         shell: false,
-        env,
+        env: target.envPatch ? { ...env, ...target.envPatch } : env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

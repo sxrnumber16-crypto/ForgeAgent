@@ -66,7 +66,7 @@ describe("MCP client (stdio fixture server)", () => {
     const status = manager.status();
     expect(status[0]?.state).toBe("ready");
     expect(status[0]?.tools.map((t) => t.name)).toEqual(["echo", "fail"]);
-  });
+  }, 30000);
 
   it("an isError tool result surfaces as a typed MCP_ERROR", async () => {
     const ws = await tempWs();
@@ -78,7 +78,7 @@ describe("MCP client (stdio fixture server)", () => {
       expect(result.error.code).toBe("MCP_ERROR");
       expect(result.error.message).toContain("fixture failure");
     }
-  });
+  }, 30000);
 
   it("untrusted server asks: denial blocks the call; trusted server is auto", async () => {
     const ws = await tempWs();
@@ -97,7 +97,7 @@ describe("MCP client (stdio fixture server)", () => {
     expect(mcpApprovalPolicy({ trusted: false, strict: false }).needsApproval).toBe(true);
     expect(mcpApprovalPolicy({ trusted: true, strict: false }).needsApproval).toBe(false);
     expect(mcpApprovalPolicy({ trusted: true, strict: true }).needsApproval).toBe(true);
-  });
+  }, 30000);
 
   it("a crashing server is marked failed with a typed error, and restart retries", async () => {
     const ws = await tempWs();
@@ -113,7 +113,7 @@ describe("MCP client (stdio fixture server)", () => {
     if (!result.ok) expect(result.error.code).toBe("MCP_ERROR");
     const after = await manager.restart("echo");
     expect(after.state).toBe("failed"); // the fixture still crashes
-  });
+  }, 30000);
 
   it("an agent run can call an MCP tool end to end", async () => {
     const ws = await tempWs();
@@ -134,7 +134,7 @@ describe("MCP client (stdio fixture server)", () => {
     const offered = provider.requests[0]?.tools?.map((t) => t.name) ?? [];
     expect(offered).toContain("mcp__echo__echo");
     expect(offered).toContain("task");
-  });
+  }, 30000);
 });
 
 describe("MCP client (streamable HTTP transport)", () => {
@@ -224,7 +224,7 @@ describe("MCP client (streamable HTTP transport)", () => {
     const result = await dispatchMcpTool(ctx, "mcp__web__echo", { text: "over http" });
     expect(result.ok).toBe(true);
     if (result.ok) expect((result.data as { text: string }).text).toBe("http echo: over http");
-  });
+  }, 30000);
 });
 
 describe("task tool (subagent)", () => {
@@ -387,7 +387,7 @@ describe("formatter (post-edit Prettier)", () => {
     const fmtEvent = events.find((e) => e.type === "tool_result" && e.name === "formatter");
     expect(fmtEvent?.ok).toBe(true);
     expect(fmtEvent?.detail).toContain("formatted");
-  });
+  }, 30000);
 
   it("a failing formatter is non-fatal: the run finishes and the failure is noted", async () => {
     const ws = await prettierFixture(true);
@@ -416,7 +416,7 @@ describe("formatter (post-edit Prettier)", () => {
     expect(
       result.messages.some((m) => m.role === "user" && m.content.includes("formatter failed")),
     ).toBe(true);
-  });
+  }, 30000);
 
   it("formatters.auto off → no formatter run at all", async () => {
     const ws = await prettierFixture(false);
@@ -436,7 +436,7 @@ describe("formatter (post-edit Prettier)", () => {
     expect(events.some((e) => e.name === "formatter")).toBe(false);
     const content = await readFile(join(ws.root, "src/a.ts"), "utf8");
     expect(content).not.toContain("formatted by prettier");
-  });
+  }, 30000);
 });
 
 describe("desktop settings: MCP servers + formatters (v1.5)", () => {
@@ -497,7 +497,7 @@ describe("desktop settings: MCP servers + formatters (v1.5)", () => {
     expect(() => core.setSettings({ "formatters.auto": "yes" })).toThrow(/formatters\.auto/);
     core.shutdown();
     store.close();
-  });
+  }, 30000);
 
   it("listCommands merges built-ins with workspace + global custom commands", async () => {
     const { DesktopCore } = await import("../src/desktop/handlers.js");

@@ -27,6 +27,7 @@ import { ForgeError, toForgeError, type ErrorCode } from "../shared/errors.js";
 import { scanSkills } from "../skills/skills.js";
 import type { ForgeStore } from "../storage/db.js";
 import { ProposalStore } from "../tools/proposals.js";
+import { resolveSpawnTarget } from "../tools/run-command.js";
 import { getTool } from "../tools/registry.js";
 import {
   runTool,
@@ -904,13 +905,29 @@ export class DesktopCore {
 
   /**
    * Opens the current workspace in VS Code by spawning `code <root>`
-   * (argument array, no shell). When the CLI is not on PATH the error
-   * says exactly that — no silent failure, no fake success.
+   * (argument array, no shell). On Windows `code` is a `.cmd` shim, so
+   * the spawn goes through the shared Windows spawn resolution first;
+   * if resolution fails the bare spawn still runs and its error path
+   * stays honest. When the CLI is not on PATH the error says exactly
+   * that — no silent failure, no fake success.
    */
   async openInVsCode(): Promise<{ launched: boolean }> {
     const workspace = this.requireWorkspace();
+    let command = "code";
+    let args: string[] = [workspace.root];
+    try {
+      const target = await resolveSpawnTarget("code", args, {
+        cwd: workspace.root,
+        env: process.env,
+      });
+      command = target.command;
+      args = target.args;
+    } catch {
+      // Resolution refused (e.g. a batch program with no Node entry):
+      // fall through to the bare spawn, whose error stays honest.
+    }
     return new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn("code", [workspace.root], { detached: true, stdio: "ignore" });
+      const child = spawn(command, args, { detached: true, stdio: "ignore" });
       child.on("error", (err) => {
         rejectPromise(
           new ForgeError(
