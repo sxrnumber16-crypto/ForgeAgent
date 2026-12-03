@@ -29,6 +29,12 @@ async function initRepo(ws: TempWorkspace): Promise<void> {
   await git(ws.root, ["init", "-q", "-b", "main"]);
   await git(ws.root, ["config", "user.email", "test@example.com"]);
   await git(ws.root, ["config", "user.name", "Test"]);
+  // Pin line endings: with git's default core.autocrlf=true on Windows,
+  // a worktree checkout rewrites LF as CRLF and the byte-exact content
+  // assertions below would fail on platform conversion, not on the
+  // worktree behaviour under test (same pin as adversarial.test.ts).
+  await git(ws.root, ["config", "core.autocrlf", "false"]);
+  await git(ws.root, ["config", "core.eol", "lf"]);
   await git(ws.root, ["add", "."]);
   await git(ws.root, ["commit", "-q", "-m", "init"]);
 }

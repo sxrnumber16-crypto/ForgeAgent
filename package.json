@@ -50,7 +50,7 @@
     "typecheck:desktop": "tsc --noEmit -p tsconfig.desktop.json && tsc --noEmit -p tsconfig.renderer.json"
   },
   "type": "module",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "build": {
     "appId": "com.forgeagent.app",
     "productName": "ForgeAgent",

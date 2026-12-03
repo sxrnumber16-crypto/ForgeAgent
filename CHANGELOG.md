@@ -2,6 +2,16 @@
 
 User-visible changes to ForgeAgent.
 
+## [1.6.2] — 2026-12-03 — Windows test fix
+
+- **Test-only fix:** the v1.6 worktree test's fixture repo now pins
+  `core.autocrlf=false` / `core.eol=lf` (the same pin the adversarial
+  suite already used). On Windows runners git's default
+  `core.autocrlf=true` rewrote LF as CRLF on worktree checkout, so one
+  byte-exact content assertion failed on platform conversion — 285 of
+  286 tests passed, including every v1.6.1 fix. No product code changed
+  since 1.6.1.
+
 ## [1.6.1] — 2026-12-03 — Windows fixes
 
 - **Windows: diagnostics, formatter, and MCP servers work again.**
